@@ -1,0 +1,23 @@
+# Tracker — repository hygiene rules (docs/ARCHITECTURE.md, Section 10)
+
+# Data files and backups (never commit personal financial data)
+*.db
+*.sqlite*
+*.trkbak
+*.xlsx
+*.csv
+# Exception: the app's own import templates must stay trackable
+!docs/templates/**/*.csv
+
+# Secrets and signing keys
+.env*
+*.keystore
+*.jks
+credentials.json
+
+# Dependencies and build output
+node_modules/
+.expo/
+android/
+ios/
+dist/
