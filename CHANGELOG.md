@@ -8,9 +8,106 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T3.2 — List, search, filter, edit, delete with undo, refunds
+
+- **Status:** Implemented and verified. All three Section 13 acceptance criteria ("filters combine correctly; delete-undo restores the row; a refund reduces that category's net spend") are met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. **Pending:** the Git commit, push, pull request and merge.
+- **Date:** 2026-12-23
+- **Branch:** `feature/t3-2-transaction-management` (from `f59e2ae`)
+- **Files created:** `app/transaction/[id].tsx`, `src/components/TransactionForm.tsx`, `src/components/TxRow.tsx`, `src/components/TransactionFilters.tsx`, `src/components/UndoSnackbar.tsx`, `src/hooks/useTransactions.ts`, `src/hooks/useDeleteUndo.ts`, `src/hooks/useTransactionEditor.ts`, `src/lib/transactionList.ts`, `__tests__/transactionList.test.ts`
+- **Files modified:** `app/(tabs)/transactions.tsx` (the placeholder is replaced by the list), `app/add.tsx` (now uses the shared form), `src/lib/transactionForm.ts` (edit and refund rules), `__tests__/transactionForm.test.ts`, `src/db/repositories/transactions.ts` (refunds, cascade delete, group restore), `src/db/repositories/categories.ts` (refunds count as debits in the type-change check), `README.md` (status line only), `CHANGELOG.md` (this entry; T3.1 commit and merge details)
+- **Files deleted:** none. No dependency changes: `package.json` and `package-lock.json` are unchanged. The schema, migrations, `app.json`, layouts, theme, `AddButton`, `AmountInput`, `CategoryPicker`, `src/lib/dates.ts`, `useQuickAdd`, `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged.
+- **Changes:**
+  - **Transactions tab:** a `SectionList` grouped by local date, newest first (ties: `occurredAt`, then `createdAt`, then `id`). Each day header shows the date and "Day net" (ordinary credits + refunds − debits).
+    - Each row shows the category icon and name, a "Refund" tag on linked credits, an "Archived" tag on archived categories, the payment mode and note, and the signed amount. An original with live refunds shows "Refunded ₹x", counted from all live refunds, not only the filtered ones.
+    - Search (notes only, case-insensitive) and a filter panel: type, one category (archived ones included and labelled), one payment mode, and an inclusive From/To local-date range. All filters combine with AND. An invalid range shows "The From date must be on or before the To date." and lists nothing. Clear resets everything.
+    - When filters are on, the list says how many and that day totals count only the rows shown.
+    - Empty states: no transactions (with "Add transaction"), and no matches (with "Clear filters").
+  - **Edit screen (`app/transaction/[id].tsx`):** opened by tapping a row. It uses the shared form, with Save disabled until something changes. It is also the Add refund screen (`/transaction/new?refundOf=<id>`).
+    - For an ordinary debit it shows "Refunded ₹x of ₹y" with "Add refund", or "This expense is fully refunded."
+    - It has a Delete button.
+  - **Shared form (`src/components/TransactionForm.tsx`):** extracted from the T3.1 Add form, with the T3.1 behaviour unchanged. In refund mode the type toggle is hidden and the category is shown fixed.
+  - **Delete with undo:** a long-press (or the TalkBack "Delete" action, or Delete on the Edit screen) soft-deletes the row at once, and a snackbar offers Undo for 10 seconds.
+  - **Repositories:** `createRefund`, `updateTransaction`, `getTransaction`, `listLinkedRefunds`, `softDeleteTransaction` (returns the ids actually deleted and their deletion time) and `restoreTransactions` in `transactions.ts`. In `categories.ts`, a category's type-change check treats refunds as debit-related.
+- **Decisions (owner-approved D1–D15, Stage 2):**
+  - **D1:** one shared `TransactionForm` for Add, Edit and refunds.
+  - **D2:** filtering through pure helpers in `src/lib/transactionList.ts`; rendering with `SectionList`.
+  - **D3:** daily net = ordinary credits + refunds − debits, labelled "Day net"; grouped by local date, newest first.
+  - **D4:** totals reflect the visible (filtered) rows, and the screen says when filters are on.
+  - **D5:** a "Refund" label on linked credits; the original shows its total of live refunds.
+  - **D6:** partial and multiple refunds are allowed. Live refunds can't total more than the original; this is checked inside repository transactions on create, update and restore, leaving out a refund's own amount when it is edited. An original can't be lowered below its live refunds.
+  - **D7 (refund defaults and locks):**
+    - defaults: a blank amount, today's date (or the original's date if that is later), the original's payment mode, a blank note;
+    - the type is always credit, the category is always the original's, and the link can't change;
+    - there is no "Full remaining" shortcut;
+    - a refund can't be dated before its original. This is checked on create, edit, restore and when the original's date changes. Later cycles are allowed.
+  - **D8 (cascade delete):** deleting a debit with live refunds needs an explicit confirmation. The original and its live refunds are soft-deleted together in one transaction; refunds deleted earlier are not included, and Undo restores the group in one transaction.
+  - **D9 (undo):** a 10-second window with an absolute expiry, and one pending undo at a time (only a successful delete replaces it).
+    - An expired undo restores nothing.
+    - The undo ends when the app goes to the background, when the app restarts, or when the user leaves the list other than to the Edit screen.
+    - A delete made on the Edit screen keeps its undo when the user returns to the list.
+    - A restore must match the deletion time exactly, so a stale undo can't restore rows deleted again later.
+  - **D10:** long-press via `Pressable`, immediate for ordinary rows; a TalkBack Delete action; Delete also on the Edit screen; no swipe.
+  - **D11:** the type filter uses the stored type, so refunds appear under Credit.
+  - **D12:** edits and refunds don't change the remembered type (`last_transaction_type`).
+  - **D13:** no repository-wide future-date check (only the forms enforce the one-day limit); refund chronology is enforced in the repository.
+  - **D14:** one category and one payment mode at a time, notes-only search, AND combination, an inclusive local-date range, feedback for an invalid range, and Clear resets everything.
+  - **D15:** README status line only.
+- **Refund safeguards (all inside repository transactions, so a failure saves nothing):**
+  - A refund can only be linked to a live ordinary debit (not to a credit or another refund).
+  - The refund's category is taken from the original by the repository; anything the caller sends is ignored. An archived original category is allowed.
+  - A refund edit that changes its type or category is refused (`protected`). Resending unchanged values is accepted.
+  - An original with any linked refunds, deleted ones included, stays a debit.
+  - Changing an original's category also changes the category of all its linked refunds, deleted ones included, and updates their `updated_at`. An incompatible category rolls the whole change back.
+  - A new category for a transaction must be live, compatible and unarchived; keeping an existing archived category is allowed. The unarchived rule is enforced by the form and editor hook (with fresh data at save), not by the repository.
+  - Restoring a lone refund whose original is deleted is refused; a group undo restores the original together with its refunds. A restore that would exceed the original's amount or break the date rule is refused.
+  - `summarizeSpending` is reused unchanged: a refund reduces its own category's spend, and an unlinked credit stays income. No clamping.
+- **Editing timestamps:** if the date is unchanged, `occurredAt` is kept exactly. If the date changes, the time of day is kept (local noon is used if that time doesn't exist on the new date). Only changed fields are written; an unchanged save writes nothing.
+- **Verification (2026-12-23, this machine; Node and Jest, not Android):**
+  - **`npm test` (with coverage):** 8/8 suites; 380 passed, 13 skipped (time-zone-specific tests), 0 failed, 393 total.
+    - New suite: `transactionList` 16 passed plus 3 skipped. Extended: `transactionForm` 48 passed (was 35).
+    - Unchanged suites: `budget` 47, `money` 98, `dates` 21 plus 5 skipped, `lending` 28, `categories` 23, `cycle` 99 plus 5 skipped.
+    - Coverage: `src/lib/transactionForm.ts` 100% of lines and functions, 98.3% of branches; `src/lib/transactionList.ts` 100% of lines and functions, 98.14% of branches.
+  - **Time zones:** the `transactionForm`, `transactionList` and `dates` suites passed in UTC (85 passed, 8 skipped), Asia/Kolkata (87, 6) and America/New_York (88, 5).
+  - **Hook and repository tests** (temporary harness in the scratchpad, not committed): the real hooks and repositories under real React 19.3 through a minimal `react-reconciler` host, against disposable SQLite files.
+    - Stand-ins: expo-sqlite (node:sqlite, with failure and race injection), expo-crypto, Expo Router's `useFocusEffect`, and React Native's `AppState`. This is not Android, not the native SQLite module and not the real `tracker.db`.
+    - **Result:** 116/116 assertions (66 refund and repository, 46 hook, 4 reopen), plus 13 seeding assertions, in UTC, Asia/Kolkata and America/New_York. Covered:
+      - refund creation and every rejection, refund and original edits, category cascades and their rollback;
+      - cascade delete, group restore, stale and reused deletion times, injected failures;
+      - `summarizeSpending` on real rows;
+      - undo replacement, expiry (including the real 10-second timer), backgrounding, and an Edit-screen group delete undone from the list;
+      - editor saves (unchanged, amount, date, time of day kept), refund defaults and limits, and the remembered type left unchanged;
+      - no undo after reopening the database in a new process;
+      - nothing written to the console.
+  - **Regression:** the T2.1 repository harness 277/277 and the T3.1 Quick Add harness 51/51, both rebuilt from the current code.
+  - **Other checks:**
+    - `npm run lint` and `npm run typecheck`: exit 0. `npm run format:check`: all formatted.
+    - `npx expo-doctor`: 20/20. `npx expo install --check`: "Dependencies are up to date".
+    - `npx expo export --platform android` (outside the repository): exit 0. The bundle contains the new screens' text and no test modules.
+  - **npm audit (no fixes applied):** full 28 (4 high, 24 moderate); production 3 (moderate: `minimatch` GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4, through `@expo/fingerprint` and `expo`). The high findings are the development-only `parse5` (GHSA-wp8c-jm64-5g84) chain through `jsdom`, `@types/jsdom` and `jest-environment-jsdom`, accepted temporarily by the owner.
+    - One run during this task reported 29 (5 high). Later runs on the same unchanged lockfile reported 28 again, so the difference came from the advisory database, not from this task.
+- **Android verification by the owner (2026-12-23, Expo Go, the owner's Android phone):** all 39 manual checklist items were confirmed as passed by the owner:
+  - transaction history: 4/4;
+  - search and filters: 8/8;
+  - editing: 5/5;
+  - delete and undo: 6/6;
+  - refunds: 9/9;
+  - final regression: 7/7.
+  - This is the owner's report of the manual checklist. The owner's own data in the real database is not recorded here: no amounts, dates, notes or counts.
+- **Architecture compliance:** screens → hooks → repositories; money through `src/lib/money.ts`; soft deletes only; no schema change; Expo Go compatible; no new dependency.
+- **Known issues and follow-ups:**
+  - **Keyboard on Edit:** `AmountInput` always focuses itself, so the keyboard opens on the Edit screen. `AmountInput` was outside the approved scope.
+  - **Archived categories in the repository:** `createTransaction` and `updateTransaction` still accept an archived category; only the form and editor hook refuse a newly chosen one.
+  - **Undo reach:** the undo ends when leaving the list for anything other than the Edit screen (for example the Add button). If an Edit screen is ever opened from another path (none exists yet), its undo shows only if Transactions is focused within 10 seconds.
+  - **Future dates aren't enforced by the repository** (D13).
+  - **Android only:** the date pickers use the Android-specific API.
+  - **Day labels** use the clock from the last focus or change.
+  - **Linked refunds** can be created only from the Edit screen. No swipe to delete.
+  - **Duplicated helpers:** small button helpers remain duplicated across screens.
+  - **Device checks:** the keyboard and largest-font behaviour were covered only by the owner's manual Android checklist, not by automated tests.
+
 ### T3.1 — Quick add
 
-- **Status:** Implemented and tested. Both Section 13 acceptance criteria ("logging an entry takes ≤ 5 taps after typing the amount; invalid input shows inline errors") are met: by design, by the automated checks and by the owner's Android verification below. **Pending:** the Git commit, push, pull request and merge.
+- **Status:** Completed. Both Section 13 acceptance criteria ("logging an entry takes ≤ 5 taps after typing the amount; invalid input shows inline errors") are met: by design, by the automated checks and by the owner's Android verification below.
 - **Date:** 2026-12-23
 - **Branch:** `feature/t3-1-quick-add` (from `75316c5`)
 - **Files created:** `src/lib/dates.ts`, `src/lib/transactionForm.ts`, `src/hooks/useQuickAdd.ts`, `src/components/AmountInput.tsx`, `src/components/CategoryPicker.tsx`, `__tests__/dates.test.ts`, `__tests__/transactionForm.test.ts`
@@ -125,6 +222,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - **Note length:** counted in code points, like the repository, so some composed emoji (for example a family emoji) count as several characters.
   - **Duplicated helpers:** small `ErrorText` and button helpers are duplicated in `app/add.tsx` and `app/categories/[id].tsx`. A shared component file wasn't in the approved scope.
   - **Unchanged:** the documented advisories; the WSL React Native DevTools `libnspr4.so` issue; the stale `shared.ts` comment and the README lines noted for T2.1.
+- **Commit:** `845ff78` — `feat: add quick add transaction form` (7 files created, 5 modified, 0 deleted; 2,116 insertions, 22 deletions)
+- **Merge:** pull request #8, merge commit `f59e2ae` (2026-12-23), merged into `main`. Verified with read-only Git commands: `f59e2ae` has parents `75316c5` and `845ff78`, its tree is identical to `845ff78`, and it is on `origin/main`.
 
 ### T2.1 — Categories screens
 
