@@ -36,3 +36,23 @@ export const darkColors: ColorTokens = {
   credit: '#4ADE80',
   debit: '#E07A7A',
 };
+
+// Fixed palette for identifying categories (docs/ARCHITECTURE.md, Section 7.1:
+// "hex from a fixed palette"). One palette for both themes: every colour has
+// at least 3:1 contrast on the light and dark backgrounds and surfaces.
+// Green and red are left out so categories are not confused with the credit
+// and debit amount colours. This does not replace the single accent colour.
+export const categoryColors = [
+  '#0F9488', // teal
+  '#0891B2', // cyan
+  '#2563EB', // blue
+  '#7C3AED', // violet
+  '#9333EA', // purple
+  '#DB2777', // pink
+  '#EA580C', // orange
+  '#D97706', // amber
+  '#A16207', // brown
+  '#64748B', // slate
+] as const;
+
+export type CategoryColor = (typeof categoryColors)[number];
