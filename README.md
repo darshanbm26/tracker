@@ -2,7 +2,7 @@
 
 A minimalist, local-first Android app for tracking personal expenses, income and lending.
 
-> **Status: repository setup.** The Expo app hasn't been created yet, so there is nothing to run. See [Running the app](#running-the-app).
+> **Status: early setup.** The Expo app exists as a blank placeholder; no features are built yet. See [Running the app](#running-the-app).
 
 ## What it is
 
@@ -80,15 +80,39 @@ The full design, data model, business rules and build plan are in [docs/ARCHITEC
 
 ## Running the app
 
-**Currently working:** nothing to run yet. The repository holds only documentation and configuration.
+The app is a blank Expo (SDK 58) TypeScript project. It shows a single placeholder screen; no features exist yet.
 
-**Planned (works only after task T0.2 creates the Expo app):**
+### Prerequisites
+
+- Node.js (current LTS) installed inside WSL Ubuntu with nvm
+- **Expo Go** installed on an Android phone (from the Play Store)
+- A free Expo account. Run `npx expo login` once; the current Expo SDK's default tunnel requires it.
+
+### Install and start
 
 ```bash
+npm install
 npx expo start --tunnel
 ```
 
-Then open the project in **Expo Go** on an Android phone by scanning the QR code. Setup steps will be added here once they exist.
+Open **Expo Go** on the phone, tap **Scan QR code**, and scan the QR code shown in the terminal. Tunnel mode works even when the phone and laptop aren't on the same network.
+
+### Troubleshooting
+
+- **`getaddrinfo EAI_AGAIN` when starting the tunnel:** this may mean a DNS problem: the system couldn't look up Expo's tunnel hostname. Check that DNS lookups work, switch to a trusted alternative DNS resolver if appropriate, and restart WSL if needed (`wsl --shutdown` from Windows).
+- **Expo Go stays stuck loading:** check the phone's network connection and DNS settings.
+
+### Available scripts
+
+| Command | What it does |
+|---|---|
+| `npm start` | Starts the Expo dev server (LAN mode; use `npx expo start --tunnel` from WSL) |
+| `npm run lint` | Runs ESLint (`expo lint`) |
+| `npm run typecheck` | Type-checks the project with `tsc --noEmit` (strict mode) |
+| `npm run format` | Formats code with Prettier |
+| `npm run format:check` | Checks formatting without changing files |
+
+Documentation (`docs/` and `*.md`) is excluded from Prettier.
 
 ## Contributing
 

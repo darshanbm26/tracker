@@ -21,3 +21,15 @@ node_modules/
 android/
 ios/
 dist/
+
+# Expo / tooling (from the create-expo-app template)
+.metro-health-check*
+expo-env.d.ts
+*.tsbuildinfo
+npm-debug.*
+
+# Additional signing material
+*.p8
+*.p12
+*.key
+*.pem
