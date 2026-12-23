@@ -111,6 +111,7 @@ Open **Expo Go** on the phone, tap **Scan QR code**, and scan the QR code shown 
 | `npm run typecheck` | Type-checks the project with `tsc --noEmit` (strict mode) |
 | `npm run format` | Formats code with Prettier |
 | `npm run format:check` | Checks formatting without changing files |
+| `npm test` | Runs the Jest unit tests for the pure logic in `src/lib/` (`jest-expo` preset) |
 | `npm run db:generate` | Generates a database migration from `src/db/schema.ts` (drizzle-kit) |
 
 Documentation (`docs/` and `*.md`) is excluded from Prettier.

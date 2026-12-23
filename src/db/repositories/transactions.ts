@@ -3,9 +3,13 @@
 // Refunds are deferred to T3.2: this API never writes linked_transaction_id,
 // so ordinary creates leave it null and ordinary updates keep any existing
 // link unchanged. Refund-specific rules are not implemented here.
+//
+// Amounts are positive paise up to MAX_TRANSACTION_PAISE (₹1 crore), on
+// create and on update.
 
 import { and, desc, eq, isNull } from 'drizzle-orm';
 
+import { MAX_TRANSACTION_PAISE } from '../../lib/money';
 import { categories, transactions } from '../schema';
 import {
   database,
@@ -13,8 +17,8 @@ import {
   newId,
   RepositoryError,
   optionalText,
+  requireInteger,
   requireOneOf,
-  requirePaise,
   requireText,
   requireTimestamp,
   softDeleteById,
@@ -38,6 +42,10 @@ export type TransactionChanges = Partial<NewTransactionInput>;
 
 const NOTE_MAX = 200;
 const ID_MAX = 100;
+
+function requireTransactionAmount(value: unknown): number {
+  return requireInteger(value, 'amountPaise', 1, MAX_TRANSACTION_PAISE);
+}
 
 // The category must exist and not be deleted (archived is fine, for
 // history), and its type must be `both` or the transaction's type.
@@ -65,7 +73,7 @@ function assertCompatibleCategory(
 
 export function createTransaction(input: NewTransactionInput): Transaction {
   const type = requireOneOf(input.type, transactions.type.enumValues, 'type');
-  const amountPaise = requirePaise(input.amountPaise);
+  const amountPaise = requireTransactionAmount(input.amountPaise);
   const categoryId = requireText(input.categoryId, 'categoryId', ID_MAX);
   const occurredAt = requireTimestamp(input.occurredAt, 'occurredAt');
   const note = optionalText(input.note, 'note', NOTE_MAX);
@@ -119,7 +127,7 @@ export function updateTransaction(
     set.type = requireOneOf(changes.type, transactions.type.enumValues, 'type');
   }
   if (changes.amountPaise !== undefined) {
-    set.amountPaise = requirePaise(changes.amountPaise);
+    set.amountPaise = requireTransactionAmount(changes.amountPaise);
   }
   if (changes.categoryId !== undefined) {
     set.categoryId = requireText(changes.categoryId, 'categoryId', ID_MAX);

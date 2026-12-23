@@ -8,6 +8,159 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T1.3 — Pure logic + tests
+
+- **Status:** Completed and verified, pending the Git commit, pull request and merge. Both Section 13 acceptance criteria are satisfied:
+  - "`npm test` passes": 4/4 Jest suites pass.
+  - "The cycle edge cases from 8.2 are all tested": d=1, d=10 and d=31 across February in leap and non-leap years, mid-month rule changes, and year boundaries are all covered.
+- **Date:** 2026-12-23
+- **Branch:** `feature/t1-3-pure-logic-tests` (from `959c349`)
+- **Files created:** `src/lib/money.ts`, `src/lib/cycle.ts`, `src/lib/lending.ts`, `src/lib/budget.ts`, `__tests__/money.test.ts`, `__tests__/cycle.test.ts`, `__tests__/lending.test.ts`, `__tests__/budget.test.ts`
+- **Files modified:** `src/db/repositories/transactions.ts` (owner-approved D2b exception), `package.json`, `package-lock.json`, `README.md` (`npm test` row), `CHANGELOG.md` (this entry; T1.2 commit and merge details)
+- **Files deleted:** none
+- **Changes:**
+  - **`src/lib/money.ts` (Section 8.1):**
+    - `MAX_TRANSACTION_PAISE = 1_000_000_000`.
+    - `parseRupeesToPaise(input, { maxPaise? })` returns `{ ok: true, paise }` or `{ ok: false, error }`, with error `empty`, `invalid_format`, `too_many_decimals`, `not_positive` or `too_large`.
+      - Strict format after trimming surrounding whitespace: digits, optionally a point and 1–2 digits. Leading zeros are allowed.
+      - Conversion works on the digit string. The whole amount is compared with the maximum as digits before `Number()` is called, so no unsafe value is ever produced, however many leading zeros the input has.
+      - `maxPaise` defaults to `Number.MAX_SAFE_INTEGER` (the general technical bound), **not** the transaction maximum. Transaction callers (T3.1) must pass `MAX_TRANSACTION_PAISE`. An invalid `maxPaise` throws `RangeError`.
+    - `formatPaise(paise)`:
+      - Indian grouping; `.00` hidden; a non-zero fraction is always shown with 2 digits.
+      - Zero and negative safe integers are supported, with negatives shown as `−₹650` (U+2212).
+      - Fractional, non-finite or unsafe input throws `RangeError`.
+      - Implemented on digit strings, with no `Intl` and no floating-point division.
+    - `sumPaise(values)`: checked integer addition. It throws `RangeError` when any value or running total is not a safe integer.
+  - **`src/lib/cycle.ts` (Section 8.2):**
+    - Exports `CycleRule`, `Cycle` (`[start, end)` epoch ms), `startOfLocalDay`, `getCycle(timestamp, rules)`, `isInCycle` and `formatCycleLabel`.
+    - Starts are built from the local calendar with the `Date` constructor: day `d`, or the month's last day. There is no 24-hour or 30-day arithmetic. On a day whose midnight is skipped by DST, a cycle starts at the first existing instant.
+    - History rule: each rule contributes its own starts from its `effectiveFrom` up to and including the next rule's `effectiveFrom`. So:
+      - the cycle containing a change keeps its old start and runs to the first new-rule start **at or after** the change (D7);
+      - completed cycles are never altered;
+      - rules superseded before the next boundary add no boundary.
+    - Rules sharing an `effectiveFrom` (D6): the newest `createdAt` wins, then the larger `id`. The `id` tie-break is deterministic only; it does not show actual creation order. The caller's array is not mutated.
+    - The first rule's first cycle starts at its `effectiveFrom` (0 for the seeded rule). Earlier timestamps are unsupported (D8).
+    - `RangeError` for: an empty history (no invented default), an invalid start day, id, `effectiveFrom` or `createdAt`, an invalid timestamp (including `NaN` from an invalid `Date`), a timestamp before the first rule, and dates beyond the `Date` range.
+    - Labels use fixed English month abbreviations and an en dash; the end shown is the last included local date (D9).
+  - **`src/lib/lending.ts` (Sections 7.4 and 8.5):**
+    - `lendingBalance(entries)` = (lent − received_back) − (borrowed − paid_back), through `sumPaise`.
+    - `lendingTotals(entries)` nets each person first (D12), then returns `lentOutPaise` (the sum of positive balances) and `borrowedPaise` (the sum of negative balances, as a positive amount).
+    - Directions, amounts (positive safe integers, no business maximum) and `personId` are validated.
+    - Input contract: live entries only.
+  - **`src/lib/budget.ts` (Sections 7.2, 7.5 and 8.5):**
+    - `summarizeSpending(transactions)` returns:
+      - `creditsPaise` (unlinked credits);
+      - `debitsPaise` (debits minus linked refunds);
+      - `netPaise`;
+      - `spendByCategory` (signed net spend, descending, ties by `categoryId`).
+    - Refunds (D11): a linked refund reduces its own row's category in the cycle where it occurs, and is not income. Unlinked credits are income, including credits in the seeded "Refund" category. The caller filters a cycle with `isInCycle`.
+    - `budgetStatus(netSpend, budget)`: `over` when spend ≥ budget; `warning` when 5 × spend ≥ 4 × budget. Both are compared in BigInt, independently of the display `percent` (floored, never below 0). `remainingPaise` is signed and checked.
+    - `activeBudgetStatuses(budgets, spendByCategory)`: active budgets only, in input order. A budgeted category with no spend counts as 0. More than one active budget per category throws.
+    - Totals and budgets are not limited by `MAX_TRANSACTION_PAISE`.
+  - **`src/db/repositories/transactions.ts` (D2b):**
+    - `createTransaction` and `updateTransaction` now validate `amountPaise` with `requireInteger(value, 'amountPaise', 1, MAX_TRANSACTION_PAISE)`, imported from `money.ts`.
+    - Validation still runs before the transaction opens, so a rejected update changes nothing. Error codes are unchanged: `invalid_input` on `amountPaise`, and the message does not echo the value.
+    - Atomicity, soft delete, the category rules and `linked_transaction_id` protection are unchanged.
+    - Existing rows are not rewritten. A row already above the maximum keeps its amount, and its other fields can still be edited.
+    - No other repository, the schema or the migrations were changed.
+  - **Jest (D1):**
+    - `jest-expo` 58.0.18 (`~58.0.18`, the SDK 58 version), `jest` 30.5.2 and `@types/jest` 30.0.0, all `devDependencies`.
+    - `package.json` gets `"test": "jest"` and `"jest": { "preset": "jest-expo" }`. No other config file.
+    - Each test file starts with `/// <reference types="jest" />`. TypeScript 6 no longer loads `@types/*` packages automatically, so without the reference `npm run typecheck` failed on the Jest globals. The reference avoids changing `tsconfig.json`.
+- **Decisions (owner-approved, Stage 2):**
+  - **Maximum amount (D2):** 1,000,000,000 paise (₹1 crore). This resolves the inconsistent figures in Section 7.2 ("10,00,00,000 rupees" is 10¹⁰ paise) by choosing the stated paise figure. It applies to individual transactions only, not to lending entries, budgets, totals or balances. `docs/ARCHITECTURE.md` was not changed.
+  - **D2b:** a narrow scope exception to enforce the maximum in `src/db/repositories/transactions.ts`.
+  - D3–D16 as approved: the parse result and error codes; strict input; formatting with U+2212; same-day rule order; "at or after" transitions; `RangeError` for invalid history; local-calendar DST handling and fixed labels; the Section 8.5 summary in `budget.ts` and lending totals in `lending.ts`, with no fifth module; refund calculations; per-person lending netting; deferrals; time-zone testing; coverage outside the repository; the README row.
+- **Verification (2026-12-23, this machine; Node and Jest, not Android):**
+  - **Install:**
+    - `npx expo install jest-expo jest@30.5.2 @types/jest@30.0.0 -- --save-dev` put the three packages in `dependencies`, not `devDependencies`. This was corrected with `npm install --save-dev` (same versions; exact pins for `jest` and `@types/jest`).
+    - After the correction: 539 packages added, 0 removed, 0 existing package versions changed, 0 dev/production flag changes, and every added package is development-only.
+    - `npm ls --all`: exit 0 (no invalid or missing peers). The `jest-expo` peers are satisfied (`jest` ^29 || ^30, `@react-native/jest-preset` 0.88.2).
+    - npm warns that the `@parcel/watcher` install script did not run (not on the `allowScripts` list). The tests run without it.
+  - **Clean `npm ci`** in an isolated scratchpad copy: exit 0, lockfile unchanged. The tests (272 passed, 5 skipped) and `tsc --noEmit` passed there.
+  - **`npm test`:** 4/4 suites passed.
+
+    | Time zone | Passed | Skipped | Failed | Total |
+    |---|---|---|---|---|
+    | Machine default (UTC) | 272 | 5 | 0 | 277 |
+    | `TZ=Asia/Kolkata` | 273 | 4 | 0 | 277 |
+    | `TZ=Europe/London` | 273 | 4 | 0 | 277 |
+    | `TZ=America/New_York` | 273 | 4 | 0 | 277 |
+    | `TZ=America/Sao_Paulo` | 274 | 3 | 0 | 277 |
+
+    - Per suite (default zone): `money` 98, `cycle` 99 passed plus 5 skipped, `lending` 28, `budget` 47.
+    - The skipped tests are the zone-specific DST cases, each of which runs only in its own zone. Each one passed in its zone:
+      - London 2027: 23- and 25-hour days;
+      - New York 2027: 23- and 25-hour days;
+      - São Paulo 2018: the skipped local midnight on 4 Nov;
+      - São Paulo 2019: the 25-hour day;
+      - Kolkata: a no-DST control.
+    - The zone-independent tests also passed in every zone.
+  - **Coverage** (output outside the repository; `.gitignore` unchanged): 100% statements, branches, functions and lines for each of the four modules. One `cycle.ts` branch, the out-of-`Date`-range guard, was first uncovered; a test now covers it.
+  - **Mutation check** (scratchpad copy): 11 deliberate bugs in cycle boundaries, same-day rule order, the first-rule start, budget thresholds, paise padding, Indian grouping, a lending sign and overflow detection. Each one made tests fail.
+  - **Repository regression** (Node stand-in harness from T1.2, extended in the scratchpad, disposable databases only; not Android, not the real `tracker.db`; no permanent test file added):
+    - 210/210: the 188 T1.2 assertions plus 22 new D2b checks.
+    - The new checks cover: exactly the maximum accepted (create and update); one paise above, twice, `MAX_SAFE_INTEGER`, unsafe and zero amounts rejected with `invalid_input` on `amountPaise`; rejected creates add no row; rejected updates, also combined with other field changes, leave every persisted field, including `updated_at`, unchanged; a legacy above-maximum row is not rewritten; lending and budget amounts above the maximum are still accepted; an injected update failure rolls back.
+    - Against the previous `transactions.ts` from `HEAD`, 9 of the 22 checks fail, so they test the change.
+  - **Other checks:**
+    - `npm run lint`, `npm run typecheck`: exit 0. `npm run format:check`: all formatted.
+    - `npx expo-doctor`: 20/20. `npx expo install --check`: "Dependencies are up to date".
+    - `npx expo export --platform android` (output outside the repository): exit 0.
+    - The source map lists 1,296 modules: no Jest, jsdom, istanbul or `__tests__` modules, and none of `src/lib/` (nothing in the app imports `transactions.ts` yet).
+    - Apart from a temporary bundler path (random name and timestamp), the bundle's strings are identical to the T1.2 export.
+  - `docs/ARCHITECTURE.md` SHA-256 is unchanged (`e24c3d09505c1d73f4de12201d1be29cb815719319a170742b5771123f68236a`). `CLAUDE.md`, the schema, the migrations, the other repositories, the screens, the theme, `app.json`, the configs and `.gitignore` are identical to `HEAD`.
+- **Verification summary:**
+  - **Jest:** 272 passed and 5 skipped (the time-zone-specific tests) in the default UTC run. Every one of the 277 tests passed in at least one of the five time-zone runs, and none failed in any run.
+  - **Coverage:** 100% statements, branches, functions and lines for all four pure-logic modules.
+  - **Repository regression:** 210/210 assertions in disposable databases.
+  - **Mutation check:** all 11 deliberate mutations were detected.
+  - **Other checks:** Expo Doctor 20/20; all other automated checks reported above passed.
+  - **Owner's Android smoke test:** 5/5.
+- **Android smoke test by the owner (2026-12-23, Expo Go, the owner's Android phone):** 5/5 checks passed.
+  - Tracker opens in Expo Go.
+  - Database startup succeeds and `seed=skipped` appears.
+  - All four tabs open.
+  - The Add modal opens and closes.
+  - No unexpected application errors or crashes.
+  - **Terminal logs, on startup and on reload:**
+    - `foreign_keys=1`; all seven application tables present;
+    - migration history still exactly one row;
+    - **`seed=skipped`**;
+    - categories live=17 (credit 6, debit 11, both 0); cycle_settings live=1, all=1;
+    - Android bundling and the application reload succeeded.
+  - **What each kind of testing covers:**
+    - The Android smoke test covers app startup, database startup and reload, and the UI regression only.
+    - The Jest suites, including the DST-specific tests, ran on Node on the development machine, not on Android.
+    - The repository regression ran in the Node stand-in harness against disposable databases, not on Android and not against the real `tracker.db`.
+    - Nothing in the app calls the new modules yet.
+- **Security (npm audit):**
+  - **Production (`--omit=dev`):** 13 before and after (11 high, 2 moderate); the same packages are affected.
+  - **Full:** 17 before (11 high, 6 moderate), 38 after (15 high, 23 moderate). All new entries are development-only test tooling, from three advisories:
+    - GHSA-wp8c-jm64-5g84 (high): `parse5` 7.3.0, a denial of service through incorrect low-surrogate pairing. It comes in through `jsdom` 26.1.0 and `@types/jsdom`, from `jest-environment-jsdom`, from `jest-expo`.
+    - GHSA-3g3m-2fjr-6pw4 (moderate): `glob` 10.5.0, under `test-exclude`, `babel-plugin-istanbul`, `@jest/core` and others.
+    - GHSA-qxr8-q827-836c (moderate): `glob` 13.0.7, under `@jest/reporters`, `jest-config` and `jest-runtime`.
+  - These run only on the development machine during tests and are not in the app bundle. The tests here do not parse HTML. The exposure is low but not zero.
+  - No fixes were applied: no `npm audit fix` and no overrides. npm's suggested `glob` fix is a major-flagged change to `jest` 30.4.2.
+  - No critical findings.
+  - **Owner decision (2026-12-23):** the documented development-only advisories are accepted for now. Compatible security updates must be reviewed before release. No `npm audit fix`, overrides, downgrades or dependency changes were made.
+  - Unchanged: GHSA-67mh-4wv8-2f99 (esbuild, development only, through `drizzle-kit`) and the `plist`/`minimatch` advisories.
+- **Known issues and follow-ups:**
+  - The comment on `requirePaise` in `src/db/repositories/shared.ts` still says the business maximum is "still undecided". `shared.ts` was outside the approved scope; update the comment in a later approved change.
+  - The parser's default bound is the safe-integer limit. T3.1 must pass `MAX_TRANSACTION_PAISE` for transactions.
+  - Deferred Section 8 rules, not tested in T1.3:
+    - the category picker filter and archived-category display (8.3, T2.1/T3.1);
+    - "date not more than 1 day in the future", including whether that means now + 24 h or the end of tomorrow (8.4, T3.1);
+    - "category required", inline errors and the disabled Save button (8.4, T3.1);
+    - refund creation, linking and the conflict between the same-category and compatibility rules (7.2, T3.2);
+    - Home presentation and cycle navigation (8.5, T4.2);
+    - writing a new cycle rule with `effective_from = startOfLocalDay(now)` (T4.1).
+  - "Used categories can't be hard-deleted" (8.3) was verified in T1.2 by the repository stand-in tests, not by Jest.
+  - The DST cases depend on the IANA time-zone data of the Node runtime that runs the tests; on the phone, Hermes uses Android's data.
+  - Not run on Android: nothing in the app uses these modules yet, and the app's code in the bundle is unchanged from T1.2. The owner's Android smoke test confirmed that the app is unaffected.
+  - **Development environment (non-blocking):** launching React Native DevTools separately failed in WSL because `libnspr4.so` is missing. This did not affect the app, the database, the Metro bundler or Expo Go. It was not fixed in this task.
+  - Unchanged from earlier tasks: the deprecated `eslint` 9 notice; Fast Refresh of `client.ts` opening a second connection in development; deep links during loading untested; the APK-size review planned for T9.2.
+- **Pending:** the commit hash, pull request number and merge details, once the owner completes the Git operations.
+
 ### T1.2 — Seed + repositories
 
 - **Status:** Completed. Both Section 13 acceptance criteria are satisfied:
@@ -140,7 +293,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - "Start of today" for new cycle rules is the caller's job, through `cycle.ts` (T1.3, T4.1).
   - If the device clock goes backwards, `updated_at` can end up earlier than `created_at`.
   - Unchanged from earlier tasks: the esbuild advisory GHSA-67mh-4wv8-2f99 (development only, through `drizzle-kit`); the `plist`/`minimatch` advisories; the deprecated `eslint` 9 notice; Fast Refresh of `client.ts` opening a second connection in development; deep links during loading untested; and the APK-size review planned for T9.2.
-- **Pending:** the commit hash, pull request number and merge details, once the owner completes the Git operations.
+- **Commit:** `0c0b902` — `feat: seed default categories and add repositories`
+- **Merge:** pull request #5, merge commit `959c349` (2026-12-23), merged into `main`
 
 ### T1.1 — Schema + migrations
 
