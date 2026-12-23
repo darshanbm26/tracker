@@ -8,9 +8,127 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T3.1 — Quick add
+
+- **Status:** Implemented and tested. Both Section 13 acceptance criteria ("logging an entry takes ≤ 5 taps after typing the amount; invalid input shows inline errors") are met: by design, by the automated checks and by the owner's Android verification below. **Pending:** the Git commit, push, pull request and merge.
+- **Date:** 2026-12-23
+- **Branch:** `feature/t3-1-quick-add` (from `75316c5`)
+- **Files created:** `src/lib/dates.ts`, `src/lib/transactionForm.ts`, `src/hooks/useQuickAdd.ts`, `src/components/AmountInput.tsx`, `src/components/CategoryPicker.tsx`, `__tests__/dates.test.ts`, `__tests__/transactionForm.test.ts`
+- **Files modified:** `app/add.tsx` (the placeholder is replaced by the form), `src/db/repositories/settings.ts` (one approved setting key), `package.json` and `package-lock.json` (one approved dependency), `CHANGELOG.md` (this entry; T2.1 commit and merge details)
+- **Files deleted:** none. The schema, migrations, transaction repository, root layout, Add button, Home and Transactions screens, `app.json`, `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged.
+- **Dependency:** `@react-native-community/datetimepicker` `9.2.1`, added with `npx expo install` (no force, no legacy peer deps, no overrides).
+  - It is the SDK 58 version listed in Expo's bundled native modules, so it is included in Expo Go.
+  - The lockfile gained only this package; its one dependency, `invariant`, was already installed.
+  - `npx expo install` also added the package's config plugin to `app.json`. The plugin only affects native builds (not Expo Go) and `app.json` wasn't in the approved scope, so `app.json` was restored to its committed content. The owner accepted keeping `app.json` without the plugin for the current Expo Go workflow; native build requirements are to be revisited in T9.2.
+- **Changes:**
+  - **Add modal (`app/add.tsx`):** Section 9's form, in this order:
+    - Credit/Debit toggle (radio buttons with a checkmark);
+    - large amount field (₹ prefix, decimal keypad, focused when the modal opens);
+    - category chips (icon, colour and name);
+    - date: Yesterday and Today chips, plus "Pick a date", which opens the native Android calendar (latest date: tomorrow);
+    - payment mode chips: UPI (default), Cash, Card, Bank, Other;
+    - optional note, with a code-point counter (0/200) and the hint "Don't save PINs or card numbers here."
+  - **Save** is in the header, so it stays visible while the keyboard is open. It is disabled while the form is invalid, while a save is running, and after a successful save. A successful save closes the modal.
+  - **Inline errors** use the existing icon-plus-text style (not red), and an untouched form shows none:
+    - amount errors appear once the amount has been edited or left;
+    - "Choose a category." appears once a valid amount has been entered;
+    - archived, deleted, incompatible, date and note errors always show.
+  - **Empty category list:** if no compatible category exists, the form says so and offers "Manage categories" (opens `/categories`).
+  - **`src/hooks/useQuickAdd.ts`:** the screen's only path to the repositories.
+    - It loads all live categories on every focus (so changes made in category management show on return) and reads the remembered type once.
+    - Before saving, it re-reads the categories and checks the whole form again against the current clock. The transaction repository alone would accept an archived category (allowed for history), so this hook check is what rejects archived categories for new transactions.
+    - Expected repository errors (`not_found` and `incompatible_category` on the category) become inline category errors. Any other failure shows "The transaction couldn't be saved. Nothing was saved." No raw errors and no values are shown or logged. The form keeps its values after any failure.
+    - **Duplicate saves:** a ref-based guard refuses a save while another is running, even before a re-render, and a second ref refuses any save after one has succeeded.
+    - **Last-used type:** stored only after the transaction has been created. If storing it fails, the save still counts as successful and can't be repeated, and an alert explains that Credit or Debit wasn't remembered before the modal closes.
+  - **`src/lib/dates.ts`** (pure): local calendar dates.
+    - It validates dates (leap years; dates that don't exist locally, such as 30 Dec 2011 in Samoa) and adds days safely across daylight-saving changes by working at local noon.
+    - It applies the future-date limit and computes the stored timestamp, converts dates to and from picker values, and makes the labels "Today", "Yesterday", "Tomorrow" and "Mon, 21 Dec 2026".
+  - **`src/lib/transactionForm.ts`** (pure): checks the amount (through `parseRupeesToPaise` with `MAX_TRANSACTION_PAISE`; no floating point), the category, the date and the note. It filters compatible categories, normalizes the note exactly as the repository does, builds the repository input, and holds the error messages.
+  - **`src/components/AmountInput.tsx`, `src/components/CategoryPicker.tsx`:** the Section 6.1 components, using the existing theme tokens; every target is at least 44 dp.
+  - **`src/db/repositories/settings.ts`:** a new key, `last_transaction_type` (`credit` or `debit`), validated like the other keys. No schema change and no migration (app settings are key–value).
+- **Decisions (owner-approved D1–D11, Stage 2):**
+  - **D1:** the remembered type is stored in `last_transaction_type`.
+  - **D2:** the native date picker.
+  - **D3 (future limit):** a local calendar-day rule. Today and tomorrow are allowed; the day after tomorrow is not.
+  - **D4 (stored time):**
+    - For today, the stored time is the current instant.
+    - For another date, it is that date at the current local time of day. Past and future entries therefore get their time automatically, because the form picks a date, not a time.
+    - If that time doesn't exist on the chosen date because of a clock change that would move it to another date, local noon is used instead.
+    - The earliest accepted date is 2 Jan 1970, because stored timestamps can't be negative.
+  - **D5:** Debit is the default type when nothing is remembered.
+  - **D6 (type switch):** a `both` category stays selected; an incompatible one is cleared.
+  - **D7:** an empty state with "Manage categories".
+  - **D8:** only live, unarchived, compatible categories are offered, in the categories' display order.
+  - **D9:** the modal closes after a successful save.
+  - **D10:** no discard prompt.
+  - **D11 (comma input):** parsing stays strict. An amount with a comma gets "Use a dot (.) for paise and no commas, like 1200.50."
+- **Taps after typing the amount:**
+  - **Usual path, 2 taps:** a category, then Save. The date, type and payment mode keep their defaults.
+  - **Longest shortcut path, 5 taps:** type, category, Yesterday, payment mode, Save.
+  - **Other dates:** "Pick a date" opens the calendar. Choosing an arbitrary historical date needs calendar navigation, so it can take more than 5 taps. This path isn't part of the ≤ 5-tap quick entry.
+- **Verification (2026-12-23, this machine; Node and Jest, not Android):**
+  - **`npm test`:** 7/7 suites; 351 passed, 10 skipped (time-zone-specific tests), 0 failed, 361 total.
+    - New suites: `dates` 21 passed plus 5 skipped, and `transactionForm` 35 passed.
+    - Earlier suites unchanged: `categories` 23, `money` 98, `cycle` 99 plus 5 skipped, `lending` 28, `budget` 47.
+    - Coverage: `src/lib/transactionForm.ts` 100%. `src/lib/dates.ts` 98% of lines in UTC; the one remaining line (the negative-timestamp check) runs in the Asia/Kolkata pass.
+  - **Date and form tests in six time zones** (`TZ=…`, with the `cycle` suite): UTC, Asia/Kolkata, America/New_York, America/Sao_Paulo, America/Nuuk and Pacific/Apia. All passed, with each zone's specific tests running in that zone:
+    - a skipped hour that moves the time forward;
+    - a repeated hour;
+    - a skipped midnight;
+    - a skipped hour that crosses midnight (noon is used);
+    - a day that never happened;
+    - a time before the epoch.
+  - **Hook tests** (temporary harness in the scratchpad, not committed): the **real `useQuickAdd` hook** was executed under **real React 19.3** through a minimal `react-reconciler` host, with the real repositories and `src/lib` code, against disposable SQLite files.
+    - Stand-ins: expo-sqlite (node:sqlite, with failure and race injection), expo-crypto, and Expo Router's `useFocusEffect`. This is not Android, not the native SQLite module and not the real `tracker.db`.
+    - **Result:** 51/51 assertions (45 in `quickAdd`, 6 in `reopen`), plus 13 seeding assertions. Covered:
+      - loading and the default type;
+      - a successful save with exact stored values (integer paise, trimmed note, payment mode, `occurredAt` = now for today and the same time of day for yesterday);
+      - refusing a second save after success, and a save started while another was running;
+      - creating, then updating, `last_transaction_type` (one row);
+      - a failed setting write after a successful save (the transaction is kept, can't be saved again, and the setting is unchanged);
+      - a category archived, deleted or made incompatible after loading, including races inside the repository call;
+      - the date checked again across midnight;
+      - insert and reload failures (nothing saved; the retry succeeds);
+      - load failure and retry; an unreadable stored type (Debit is used);
+      - a focus reload after category changes;
+      - persistence after reopening the database in a new process.
+    - It passed in UTC, Asia/Kolkata and America/New_York. Nothing was written to the console (no React warnings and no values).
+  - **Repository regression** (the T2.1 harness, rebuilt from the current code): 277/277.
+  - **Other checks:**
+    - `npm run lint` and `npm run typecheck`: exit 0. `npm run format:check`: all formatted.
+    - `npx expo-doctor`: 20/20. `npx expo install --check`: "Dependencies are up to date".
+    - `npx expo export --platform android` (outside the repository): exit 0. The bundle contains the new form (the note hint, the comma message and the setting key) and the date picker module, and no test modules.
+    - `git diff --check` is clean, and the new files have no trailing whitespace, tabs or CRLF.
+  - **npm audit:** the date picker added no advisories. The current HEAD lockfile and the new lockfile give identical results: full 28 (4 high, 24 moderate); production 3 (moderate: `minimatch` GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4, through `@expo/fingerprint` and `expo`).
+    - The drop from the T2.1 figures (38 full; 13 production) comes from changes in the advisory database during this session, measured on the unchanged HEAD lockfile, not from this task.
+    - The remaining high findings are the development-only `parse5` (GHSA-wp8c-jm64-5g84) chain through `jsdom` and `jest-environment-jsdom`, which the owner accepted temporarily. No audit fixes were applied.
+- **Android verification by the owner (2026-12-23, Expo Go, the owner's Android phone):** all 44 manual checklist items were confirmed as passed by the owner. The owner entered their own transactions instead of the suggested sample entries. The checks covered:
+  - opening Add from Home and from Transactions;
+  - amount validation and inline errors;
+  - switching between Credit and Debit, and category filtering;
+  - the native date picker, historical dates and the future-date limit;
+  - payment modes and note validation;
+  - saving transactions, and the remembered type after restarting the app;
+  - rapid double-tapping of Save;
+  - light and dark themes, the keyboard, scrolling and large-font usability;
+  - regression checks of existing navigation and category management.
+  - **What this does and does not establish:**
+    - It is the owner's report of the manual checklist. No terminal logs or screenshots were supplied for this verification.
+    - The persisted transaction rows, and whether the double-tap produced exactly one row, were not inspected independently on Android, because the transaction list doesn't exist yet. Database-level duplicate prevention was verified only by the automated hook harness (Node stand-ins, not Android).
+- **Known issues and follow-ups:**
+  - **Deferred to T3.2:** checking the saved transactions in a transaction list, and removing unwanted entries. The owner's own entries are in the real database; this changelog records none of their amounts, dates, notes or counts.
+  - **Future dates aren't enforced by the repository:** only the Add form (and its hook) enforces the one-day limit. Section 8.4 enforcement in the repository was not part of this task.
+  - **Keyboard and large fonts:** confirmed usable by the owner's Android checks; not covered by automated tests.
+  - **Android only:** the native calendar is opened with the Android-specific API, matching the app's Android target.
+  - **The time of day for non-today dates** is assigned automatically and can't be edited.
+  - **Live checks use the clock from the last change:** if the form stays open across midnight, its "Today"/"Yesterday" labels update on the next change. The save always checks against the current clock.
+  - **Note length:** counted in code points, like the repository, so some composed emoji (for example a family emoji) count as several characters.
+  - **Duplicated helpers:** small `ErrorText` and button helpers are duplicated in `app/add.tsx` and `app/categories/[id].tsx`. A shared component file wasn't in the approved scope.
+  - **Unchanged:** the documented advisories; the WSL React Native DevTools `libnspr4.so` issue; the stale `shared.ts` comment and the README lines noted for T2.1.
+
 ### T2.1 — Categories screens
 
-- **Status:** Completed and verified, pending the Git commit, pull request and merge. Both Section 13 acceptance criteria are satisfied:
+- **Status:** Completed. Both Section 13 acceptance criteria are satisfied:
   - "A used category can't be deleted (only archived)": verified by the disposable-database repository tests (Node stand-ins) and by code review of the UI path. It was **not** tested on Android: transactions and budgets can't be created in the app until T3.1 and T6.1.
   - "Duplicate names of the same type are rejected": verified by the repository tests, the Jest tests and the owner's Android test.
 - **Date:** 2026-12-23
@@ -123,7 +241,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - **`useCategories` has no automated test** (no React test framework); its logic is in the tested pure module and repository.
   - **Other README lines are now stale:** "None of these are built yet" and "No features exist yet". They were left unchanged, because only the status line was approved.
   - **Unchanged:** the stale comment on `requirePaise` in `src/db/repositories/shared.ts`; the WSL React Native DevTools `libnspr4.so` issue; the documented production and development advisories; deferred refund workflows and transaction-form validation (T3.1, T3.2); ASCII-only case folding for category names.
-- **Pending:** the commit hash, pull request number and merge details, once the owner completes the Git operations.
+- **Commit:** `f4a4f86` — `feat: add category management screens and reordering`
+- **Merge:** pull request #7, merge commit `75316c5` (2026-12-23), merged into `main`
 
 ### T1.3 — Pure logic + tests
 

@@ -128,6 +128,9 @@ export type AppSettingValues = {
   // Unix epoch milliseconds as a decimal string, e.g. '1798024832668'.
   last_backup_at: string;
   currency: 'INR';
+  // The type of the last transaction saved from Add (Section 9: "Remembers
+  // the last-used type").
+  last_transaction_type: 'credit' | 'debit';
 };
 
 export type AppSettingKey = keyof AppSettingValues;
@@ -138,6 +141,7 @@ const SETTING_KEYS: readonly AppSettingKey[] = [
   'onboarding_done',
   'last_backup_at',
   'currency',
+  'last_transaction_type',
 ];
 
 const SETTING_VALUES: Record<
@@ -148,6 +152,7 @@ const SETTING_VALUES: Record<
   app_lock_enabled: ['0', '1'],
   onboarding_done: ['0', '1'],
   currency: ['INR'],
+  last_transaction_type: ['credit', 'debit'],
 };
 
 function isEpochMillisString(value: string): boolean {
