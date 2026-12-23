@@ -8,9 +8,126 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
-### T1.3 — Pure logic + tests
+### T2.1 — Categories screens
 
 - **Status:** Completed and verified, pending the Git commit, pull request and merge. Both Section 13 acceptance criteria are satisfied:
+  - "A used category can't be deleted (only archived)": verified by the disposable-database repository tests (Node stand-ins) and by code review of the UI path. It was **not** tested on Android: transactions and budgets can't be created in the app until T3.1 and T6.1.
+  - "Duplicate names of the same type are rejected": verified by the repository tests, the Jest tests and the owner's Android test.
+- **Date:** 2026-12-23
+- **Branch:** `feature/t2-1-category-screens` (from `e6d8907`)
+- **Files created:** `app/categories/index.tsx`, `app/categories/[id].tsx`, `src/hooks/useCategories.ts`, `src/components/CategoryIcon.tsx`, `src/components/CategoryRow.tsx`, `src/theme/categoryIcons.ts`, `src/lib/categories.ts`, `__tests__/categories.test.ts`
+- **Files modified:** `app/(tabs)/settings.tsx` (Categories entry only), `src/db/repositories/categories.ts` (two approved additions), `README.md` (status line only), `CHANGELOG.md` (this entry; T1.3 commit and merge details)
+- **Files deleted:** none. No new dependencies; `package.json` and `package-lock.json` unchanged.
+- **Changes:**
+  - **Navigation:**
+    - Settings has a "Categories" row that pushes `/categories`. `/categories/new?type=credit|debit` creates a category (`new` is a reserved id; UUIDs never equal it), and `/categories/<id>` edits one.
+    - Titles are set from inside each screen, so `app/_layout.tsx` is unchanged. Routes are registered automatically.
+    - A missing, invalid or deleted id shows "This category no longer exists." with a Back button.
+    - Repeated taps are ignored once navigation has started (the guard is released on focus).
+    - The list reloads on focus. The four tabs, the + buttons, the Add modal, the database gate and theming are unchanged.
+  - **List (`app/categories/index.tsx`):**
+    - Credit and Debit sections. `both` categories appear in both; each is one row, with React keys `section:id`.
+    - Active categories come first, then an "Archived" group. Text tags ("Both", "Archived") mean the state never depends on colour alone.
+    - Move-up/move-down buttons (44 dp, labelled, disabled at the section ends) on active rows. Archived rows open the editor.
+    - "+" in the header (new Debit category), "Add credit"/"Add debit" per section, empty-state lines, a loading spinner, and an error state with Try again.
+    - A refresh that fails after a successful change says "Your change was saved, but the list couldn't be refreshed."
+  - **Form (`app/categories/[id].tsx`):**
+    - Name, with a code-point counter; type (Credit, Debit or Both, as radio buttons with a checkmark); the 10 palette colours (named, with a ring and checkmark); and 48 curated Ionicons (all 17 default-category icons included).
+    - New categories default to the type of the section the user came from (Debit from the header), the first palette colour and `pricetag-outline`.
+    - **Inline errors**, shown with an icon plus text and not in red:
+      - empty: "Enter a name.";
+      - more than 30 code points after trimming;
+      - a duplicate of the exact same type, with ASCII-only case folding like SQLite, archived categories included.
+    - The repository's `duplicate` and `incompatible_category` (type change) errors are shown on the field. Other failures say "Nothing was changed." This is only said for failures, because the repositories are synchronous and a failed call has rolled back.
+    - **Save** is disabled while the form is invalid, unchanged (when editing) or busy. An edit sends only the changed fields, so it never rewrites a stored colour or icon the user didn't pick.
+    - **Stored icons:** a valid Ionicons glyph outside the curated list is offered as "Current icon". An invalid stored name is shown with the fallback icon and a note; it is kept until the user picks another.
+    - **Edit-only actions:** Archive or Unarchive. Delete is shown only for categories not in use, behind a confirmation. Used categories show "Transactions or budgets use this category, so it can't be deleted. Archive it instead."
+    - If deletion is refused as `in_use` (the category became used after loading), an alert offers Archive.
+    - No unsaved-changes confirmation (owner-approved). Archive and delete close the form without saving unsaved field edits.
+  - **`src/hooks/useCategories.ts`:**
+    - Returns `status`, `error` (`load` or `refresh_after_change`), `categories`, `sections`, `inUseIds`, `busy`, `reload`, `create`, `update`, `setArchived`, `remove` and `move`.
+    - Each mutation returns `{ ok: true, value, refreshed }` or `{ ok: false, error, field? }`.
+    - The busy guard is released in `finally`. Error messages are fixed text; no raw errors, SQL or values are shown or logged.
+    - If categories or the in-use ids can't be loaded, the state is an error and deletion is never offered.
+  - **`src/lib/categories.ts`** (pure; no React or runtime database imports):
+    - `orderCategories` (sort order, then name, then id), `categorySections`, `isInSection`, `orderFingerprint`, `moveInSection`, `nameLength`, `nameKey`, `isDuplicateName`.
+    - **Move rule:** a category passes its nearest active neighbour in the section.
+      - If one of the pair is single-type, that one is moved next to the other in the global order, so the other section's order is unchanged.
+      - If both are `both`, they swap in both sections.
+      - Archived categories don't move and keep their relative order.
+  - **`src/db/repositories/categories.ts`:**
+    - `listCategoryIdsInUse()`: read-only. It returns the ids referenced by any transaction or budget: live, soft-deleted, active and inactive. This is the same rule as `softDeleteCategory`, which is unchanged and remains the final check.
+    - `reorderCategories(expectedFingerprint, orderedIds)`, in one `BEGIN IMMEDIATE` transaction:
+      - It rejects the call (`invalid_input` on `order`) if the live categories no longer match the fingerprint the move was computed from (order, types and archived flags), or if `orderedIds` isn't exactly the live ids, once each.
+      - It writes `sort_order = index` and `updated_at` only on rows whose sort order changes. Any failure rolls everything back.
+      - The hook reloads after a stale rejection, so a newer order is never overwritten.
+- **Decisions (owner-approved D1–D18, Stage 2):** as in the Stage 1 plan.
+  - No new theme tokens. Errors use the text colour plus an icon, not red.
+  - The dynamic route uses the reserved `new` id.
+  - Reordering is done with buttons; there is no drag-and-drop.
+  - Same names across different exact types are allowed, as Section 7.1 says.
+- **Verification (2026-12-23, this machine; Node and Jest, not Android):**
+  - **`npm test`:** 5/5 suites; 295 passed, 5 skipped (the time-zone-specific DST tests), 0 failed, 300 total.
+    - Per suite: `categories` 23, `money` 98, `cycle` 99 plus 5 skipped, `lending` 28, `budget` 47.
+    - `src/lib/categories.ts` coverage: 100% statements, branches, functions and lines.
+  - **Repository regression** (temporary Node stand-in harness in the scratchpad, disposable databases; not Android, not the real `tracker.db`; not committed): 277/277 assertions. These are the 210 earlier assertions plus 67 new ones:
+    - 64 in `categoryManagement`:
+      - CRUD; name trimming and length (30 code points accepted, 31 rejected); palette enforcement;
+      - duplicate rejection (same type, ASCII case-insensitive, archived names count); same names across exact types allowed; non-ASCII case not folded;
+      - section membership, including the same row object in both sections; archive and unarchive;
+      - reorder: only changed rows get `updated_at`; seeded rows byte-identical; unaffected section unchanged; no-op writes nothing; first and last moves impossible;
+      - six invalid permutations rejected with nothing written;
+      - stale rejection after a concurrent reorder, a type change, an archive change and an added category (a rename isn't stale);
+      - rollback when the second row update fails;
+      - two `both` categories swapping in both sections; archived categories keep their order;
+      - in-use detection for live and soft-deleted transactions and for active, inactive and soft-deleted budgets, with deletion rejected and the row unchanged;
+      - an incompatible type change rejected; used categories can still be archived and unarchived; an unused category is soft-deleted.
+    - 3 in `categoryReopen`: the order persisted across close and reopen.
+  - **Other checks:**
+    - `npm run lint`, `npm run typecheck`: exit 0. `npm run format:check`: all formatted.
+    - `npx expo-doctor`: 20/20. `npx expo install --check`: "Dependencies are up to date".
+    - `npx expo export --platform android` (outside the repository): exit 0. The source map shows the new category screens, hook, components, `src/lib/categories.ts` and the category repository in the bundle, and no test modules.
+  - **npm audit:** unchanged (full 38: 15 high, 23 moderate; production 13: 11 high, 2 moderate).
+- **Android verification by the owner (2026-12-23, Expo Go, the owner's Android phone, temporary `ZZ Test` categories):** 10/10 checks passed.
+  - Settings → Categories opens.
+  - The seeded categories display correctly.
+  - Creating a category with name, type, colour and icon works.
+  - Duplicate names of the same type are rejected.
+  - Editing works.
+  - Reordering works.
+  - Archive and unarchive work.
+  - Changes persist after restarting the app.
+  - Unused categories can be deleted.
+  - Light and dark themes and back navigation work.
+  - **Startup logs (native Android database):**
+
+    | | Initial | After creating test categories | After deleting them |
+    |---|---:|---:|---:|
+    | Live categories | 17 | 20 | 17 |
+    | All categories (including soft-deleted) | 17 | 20 | 20 |
+    | Credit / Debit / Both (live) | 6 / 11 / 0 | 7 / 12 / 1 | 6 / 11 / 0 |
+    | Tables | 7 | 7 | 7 |
+    | Migration rows | 1 | 1 | 1 |
+    | Cycle settings | 1 | 1 | 1 |
+    | `foreign_keys` | 1 | 1 | 1 |
+    | Seed | skipped | skipped | skipped |
+
+  - **What these results confirm:** persistence across restarts; soft deletion (the 3 test categories remain as deleted rows, so all=20 while live=17); and that migrations and seeding are not re-run. The live counts are back to the seeded 17 (6 credit, 11 debit).
+  - **What each kind of testing covers:**
+    - The Android test covers the screens, navigation, persistence and the native database.
+    - The reorder atomicity, stale-state, rollback and in-use checks were verified only by the Node stand-in harness, not on Android.
+- **Known issues and follow-ups:**
+  - **Used-category deletion (acceptance criterion)** is verified by the disposable-database harness and by code review of the UI path only. No transaction or budget screens exist yet (T3.1, T6.1), so it can't be exercised on Android.
+  - **Reorder renumbering:** `reorderCategories` renumbers all live categories to 0…n−1. Rows after a gap left by a deleted category (and only those whose number changes) get a new `sort_order` and `updated_at`. On the owner's database the 17 seeded categories are 0–16, so moving categories added after them doesn't change the seeded rows.
+  - **Not covered by the reported Android checks:** keyboard behaviour with edge-to-edge Android and the largest system font size were not reported separately.
+  - **`useCategories` has no automated test** (no React test framework); its logic is in the tested pure module and repository.
+  - **Other README lines are now stale:** "None of these are built yet" and "No features exist yet". They were left unchanged, because only the status line was approved.
+  - **Unchanged:** the stale comment on `requirePaise` in `src/db/repositories/shared.ts`; the WSL React Native DevTools `libnspr4.so` issue; the documented production and development advisories; deferred refund workflows and transaction-form validation (T3.1, T3.2); ASCII-only case folding for category names.
+- **Pending:** the commit hash, pull request number and merge details, once the owner completes the Git operations.
+
+### T1.3 — Pure logic + tests
+
+- **Status:** Completed. Both Section 13 acceptance criteria are satisfied:
   - "`npm test` passes": 4/4 Jest suites pass.
   - "The cycle edge cases from 8.2 are all tested": d=1, d=10 and d=31 across February in leap and non-leap years, mid-month rule changes, and year boundaries are all covered.
 - **Date:** 2026-12-23
@@ -159,7 +276,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - Not run on Android: nothing in the app uses these modules yet, and the app's code in the bundle is unchanged from T1.2. The owner's Android smoke test confirmed that the app is unaffected.
   - **Development environment (non-blocking):** launching React Native DevTools separately failed in WSL because `libnspr4.so` is missing. This did not affect the app, the database, the Metro bundler or Expo Go. It was not fixed in this task.
   - Unchanged from earlier tasks: the deprecated `eslint` 9 notice; Fast Refresh of `client.ts` opening a second connection in development; deep links during loading untested; the APK-size review planned for T9.2.
-- **Pending:** the commit hash, pull request number and merge details, once the owner completes the Git operations.
+- **Commit:** `e3c4fe3` — `feat: add money, cycle, lending and budget logic with tests`
+- **Merge:** pull request #6, merge commit `e6d8907` (2026-12-23), merged into `main`
 
 ### T1.2 — Seed + repositories
 
