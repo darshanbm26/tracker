@@ -22,7 +22,14 @@ type TxRowProps = {
   // The live refunded total of this transaction (0 for none).
   refundedPaise: number;
   onPress: () => void;
-  onDelete: () => void;
+  // Omitted where deleting isn't offered (Home): then there is no long-press
+  // or TalkBack Delete, and the hint doesn't mention deleting.
+  onDelete?: () => void;
+  // Home's denser look: no border of its own (the caller groups the rows),
+  // a smaller icon, and "Refund" / "Archived" shown as muted metadata in the
+  // details line instead of boxed tags. The default is the Transactions list
+  // look.
+  compact?: boolean;
 };
 
 function modeLabel(mode: ListTransaction['paymentMode']): string {
@@ -30,13 +37,14 @@ function modeLabel(mode: ListTransaction['paymentMode']): string {
 }
 
 // One transaction in the list (Section 9): tap to edit, long-press (or the
-// TalkBack "Delete" action) to delete.
+// TalkBack "Delete" action) to delete when `onDelete` is given.
 export function TxRow({
   transaction,
   category,
   refundedPaise,
   onPress,
   onDelete,
+  compact = false,
 }: TxRowProps) {
   const { colors } = useTheme();
   const credit = transaction.type === 'credit';
@@ -47,7 +55,11 @@ export function TxRow({
     refund ? 'Refund' : null,
     category?.isArchived ? 'Archived' : null,
   ].filter((tag): tag is string => tag !== null);
-  const details = [modeLabel(transaction.paymentMode), transaction.note]
+  const details = [
+    ...(compact ? tags : []),
+    modeLabel(transaction.paymentMode),
+    transaction.note,
+  ]
     .filter((part): part is string => part !== null && part !== '')
     .join(' · ');
   const refunded =
@@ -65,13 +77,24 @@ export function TxRow({
       ]
         .filter((part) => part !== undefined && part !== '')
         .join(', ')}
-      accessibilityHint="Opens the transaction. Long press to delete."
-      accessibilityActions={[
-        { name: 'activate', label: 'Edit' },
-        { name: 'delete', label: 'Delete' },
-      ]}
+      accessibilityHint={
+        onDelete !== undefined
+          ? 'Opens the transaction. Long press to delete.'
+          : 'Opens the transaction.'
+      }
+      accessibilityActions={
+        onDelete !== undefined
+          ? [
+              { name: 'activate', label: 'Edit' },
+              { name: 'delete', label: 'Delete' },
+            ]
+          : [{ name: 'activate', label: 'Edit' }]
+      }
       onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === 'delete') {
+        if (
+          event.nativeEvent.actionName === 'delete' &&
+          onDelete !== undefined
+        ) {
           onDelete();
         } else {
           onPress();
@@ -80,23 +103,26 @@ export function TxRow({
       onPress={onPress}
       onLongPress={onDelete}
       style={({ pressed }) => [
-        styles.row,
-        {
-          backgroundColor: colors.surface,
-          borderColor: colors.border,
-          opacity: pressed ? 0.7 : 1,
-        },
+        compact ? styles.compactRow : styles.row,
+        compact
+          ? { opacity: pressed ? 0.7 : 1 }
+          : {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              opacity: pressed ? 0.7 : 1,
+            },
       ]}
     >
       <CategoryIcon
         icon={category?.icon ?? ''}
         color={category?.color ?? colors.textMuted}
         muted={category?.isArchived ?? false}
+        size={compact ? 32 : undefined}
       />
       <View style={styles.middle}>
         <View style={styles.titleRow}>
           <Text style={[styles.name, { color: colors.text }]}>{name}</Text>
-          {tags.map((tag) => (
+          {(compact ? [] : tags).map((tag) => (
             <Text
               key={tag}
               style={[
@@ -137,6 +163,14 @@ export function TxRow({
 }
 
 const styles = StyleSheet.create({
+  compactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: minTouchTarget,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

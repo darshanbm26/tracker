@@ -52,7 +52,7 @@ export default function SettingsScreen() {
         >
           <Ionicons name="calendar-outline" size={22} color={colors.text} />
           <View style={styles.rowText}>
-            <Text style={[styles.rowLabel, { color: colors.text }]}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>
               Salary cycle
             </Text>
             {view !== null ? (
@@ -106,6 +106,12 @@ const styles = StyleSheet.create({
   rowLabel: {
     ...typography.body,
     flex: 1,
+  },
+  // The Salary cycle title sits in a vertical column (rowText): no `flex`
+  // here, because `flex: 1` sets a zero flex basis and lets the title be
+  // squeezed (clipped) instead of taking its full text height.
+  rowTitle: {
+    ...typography.body,
   },
   rowText: {
     flex: 1,

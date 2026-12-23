@@ -8,9 +8,163 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T4.2 — Home summary
+
+- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("totals match a manual sum for a test month, including a refund and a lending entry, which must be excluded from spend") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. Home's layout was corrected twice after the owner's Android looks (below); the owner approved the final layout, and the Settings clipping correction is confirmed on Android. **Pending:** the Git commit, push, pull request and merge.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t4-2-home-summary` (from `bd3d1d6`)
+- **Files created:** `src/lib/home.ts`, `src/hooks/useHomeSummary.ts`, `src/components/CycleNavigator.tsx`, `src/components/SummaryCards.tsx`, `src/components/CategorySpendList.tsx`, `src/components/LendingSummary.tsx`, `__tests__/homeSummary.test.ts`, `__tests__/homeNavigation.test.ts`
+- **Files modified:** `app/(tabs)/index.tsx` (the placeholder is replaced by Home), `app/(tabs)/settings.tsx` (the approved clipping correction only), `src/components/TxRow.tsx` (`onDelete` optional; a `compact` look for Home), `README.md` (status line only), `CHANGELOG.md` (this entry; T4.1 commit and merge details)
+- **Files deleted:** none. No dependency, schema or migration changes: `package.json`, `package-lock.json`, `app.json`, `src/db/schema.ts`, `drizzle/`, the repositories, `src/lib/cycle.ts`, `budget.ts`, `lending.ts`, `money.ts`, `transactionList.ts`, `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged.
+- **Changes:**
+  - **Home (`app/(tabs)/index.tsx`):** a scrolling screen with:
+    - the cycle bar: the label with ‹ and ›, "Current cycle", "Past cycle" or "Upcoming cycle", and a "Back to current cycle" link;
+    - one summary card: "Net this cycle" on top, then Credits and Debits;
+    - spending by category with thin budget bars;
+    - Lending, "Current outstanding";
+    - "Recent in this cycle": up to five rows in one card, with "See all" in the section header (opens the Transactions tab, unfiltered).
+
+    It has loading, retryable error and empty states, a notice when a refresh fails (the last data stays shown), and the floating + button over the full-height scroll view, with bottom padding in the scroll content so nothing stays under it at full scroll. Home is read-only.
+  - **`src/lib/home.ts` (pure):** cycle limits and selection, titles with years, the next local midnight, the cycle summary (totals, category rows merged with budgets, the five newest rows), budget labels and bar widths, and current outstanding lending. It only combines the existing helpers; there is no new money or calendar arithmetic.
+  - **`src/hooks/useHomeSummary.ts`:** Home's only path to the repositories. It reads one snapshot of the live cycle rules, transactions, categories (archived included), budgets and lending entries. The driver is synchronous, so nothing can write between these reads.
+  - **`TxRow`:** `onDelete` is optional. Without it there is no long-press or TalkBack Delete, and the hint doesn't mention deleting. The Transactions tab still passes it, so its behaviour is unchanged.
+- **Decisions (owner-approved D1–D10, Stage 2):**
+  - **D1:** the pure `home.ts` plus the `useHomeSummary` hook; Home never writes.
+  - **D2 (navigation):** ‹ is `getCycle(cycle.start − 1)` and › is `getCycle(cycle.end)`, so transition cycles, short months, leap years and year ends follow `cycle.ts` exactly. The selection is "current" (it follows the clock) or a chosen cycle's start. Labels add years when a cycle isn't entirely in the current year ("1 Nov – 30 Nov 2025", "1 Dec 2026 – 9 Jan 2027"); `formatCycleLabel` is unchanged.
+  - **D3 (limits):** from the cycle of the earliest live transaction to the cycle containing the later of now and the latest live transaction. The current cycle is always included, and a tomorrow-dated entry in the next cycle stays reachable. A selection outside the limits (for example after its only transaction was deleted) shows the nearest limit.
+  - **D4 (refresh):**
+    - on focus, and when the app returns to the foreground (data and clock);
+    - while Home is focused and the app is active, one timer to the next local midnight (from `dates.ts` and `startOfLocalDay`, so 23- and 25-hour days work) updates the clock and reschedules itself;
+    - the timer and the AppState subscription end on blur, in the background and on unmount;
+    - there is no polling, and the midnight update doesn't re-read the database.
+  - **D5 (budgets across cycles):** Section 7.5 says a budget amount applies to every cycle and budgets have no history, so every cycle, past ones included, uses `activeBudgetStatuses` with the current budget settings. On past cycles Home says: "Compared with your current budgets: past budget amounts aren’t kept."
+    - Labels: "64% of ₹5,000", "85% of ₹5,000 · Near budget" (≥ 80%), "100% of ₹5,000 · Budget reached" (exactly 100%) and "120% of ₹5,000 · Over by ₹1,000".
+    - The bar is accent-coloured and capped at 100% wide; the label keeps the actual percentage.
+    - Budgeted categories without spending are listed at 0%, and negative net spend shows 0%.
+  - **D6 (lending, current outstanding):** Home shows "Lending · current outstanding": live entries dated up to now, netted per person by `lendingTotals`, as "Owed to you" and "You owe". It's the same for every selected cycle; future-dated entries are left out until their time. Lending never enters credits, debits, net, category spending or budgets.
+  - **D7:** recent transactions are the five newest live ones in the selected cycle, in the Transactions list order (`sortTransactions`), shown with `TxRow`. Tap opens Edit.
+  - **D8 (undo):** Home has no delete. A delete made on the Edit screen opened from Home can be undone on Home, with the existing `useDeleteUndo` store and `UndoSnackbar`.
+    - It uses the same rules as the Transactions tab: the undo survives the trip to Edit and back and ends when you leave Home otherwise, with the 10-second limit and the stale-restore protection.
+    - The bar is shown only while Home is focused, and an undo reloads Home at once.
+  - **D9:** theme and spacing tokens only. Green and muted red only on amounts. Budget states are in words. Amounts and long names wrap instead of being clipped.
+  - **D10:** the Settings clipping correction (below).
+- **Financial calculations:**
+  - All totals come from `summarizeSpending` on the selected cycle's live transactions (by `occurredAt`, through `isInCycle`), in integer paise with checked sums:
+    - ordinary credits are income;
+    - linked refunds aren't income and reduce their own category in the cycle they fall in;
+    - unlinked credits in the seeded Refund category stay income;
+    - net spend can be 0 or negative;
+    - deleted rows are left out by the repositories.
+  - Category rows are sorted by net spend, then category id. "Net" is credits − debits for the cycle, not a bank balance.
+- **Settings clipping correction (owner-approved, from T4.1):**
+  - **Cause, from source inspection:** the "Salary cycle" title used `rowLabel`, which has `flex: 1`, written for the Categories row, where the label sits between two icons in a horizontal row. Inside the Salary cycle row the title is in a vertical column, and `flex: 1` there means a zero flex basis, so the title could be squeezed and clipped. The subtitle has no `flex`.
+  - **Fix:** a `rowTitle` style without `flex` for that title only. The Categories row, the minimum touch target, the padding, and the salary cycle logic and navigation are unchanged.
+  - **Verified on Android by the owner** (2026-12-24 IST, see below): the Salary cycle title is no longer clipped.
+- **Verification (2026-12-24 IST, this machine; Node and Jest, not Android):**
+  - **`npm test` (with coverage):** 11/11 suites; 469 passed, 15 skipped (time-zone-specific tests), 0 failed, 484 total.
+    - New suites: `homeSummary` 25 passed; `homeNavigation` 17 passed plus 2 skipped (New York daylight-saving cases).
+    - Unchanged suites: `cycle` 99 plus 5 skipped, `cycleChange` 47, `dates` 21 plus 5 skipped, `transactionList` 16 plus 3 skipped, `transactionForm` 48, `budget` 47, `money` 98, `lending` 28, `categories` 23.
+    - Coverage of `src/lib/home.ts`: 100% of lines and functions, 97.36% of branches.
+  - **Acceptance fixture (Jest and harness):** ₹40,000 income, ₹10,000 rent, ₹5,000 shopping, a linked ₹1,000 shopping refund and ₹2,000 lent. Results: credits ₹40,000, net debits ₹14,000, net ₹26,000, Shopping ₹4,000 (Rent first), owed to you ₹2,000; the lending entry appears in no spending figure.
+  - **Jest also covers:**
+    - an empty cycle; start included and end excluded;
+    - partial and multiple refunds; a refund in a later cycle (negative category spend);
+    - an unlinked Refund-category credit; equal-spend ordering; the five newest rows and their ties;
+    - budgets: 0% without spend, inactive budgets left out, 79%, exactly 80%, 99%, exactly 100% ("Budget reached"), 120% and 300% with the bar capped, negative spend, and past cycles using the current budget;
+    - lending: per-person netting, future entries left out, an entry dated exactly now counted, no cycle dependence;
+    - limits with no, past and future-only transactions; ‹ and › at the limits; reconciliation after deletions; "current" following a new cycle rule;
+    - a transition cycle with short months, leap February with day 31, the year end with day 25, and gap-free walking across two rule changes;
+    - titles with years; the next local midnight, including 23- and 25-hour days in New York.
+  - **Time zones:** the Home, cycle, cycle-change, dates and transaction-list suites passed in UTC (225 passed, 15 skipped), Asia/Kolkata (228, 12) and America/New_York (231, 9).
+  - **Hook tests** (temporary harness in the scratchpad, not committed): the real `useHomeSummary`, `useDeleteUndo` and `useTransactionEditor` hooks and the real repositories under real React 19.3 through a minimal `react-reconciler` host, against disposable SQLite files.
+    - Stand-ins: expo-sqlite (node:sqlite, with failure injection), expo-crypto, Expo Router's `useFocusEffect` (focus and blur), and React Native's `AppState`. Long timers are intercepted so midnight can be run on demand. This is not Android, not the native SQLite module and not the real `tracker.db`.
+    - **Result:** 43/43 assertions (41 Home, 2 reopen), plus 13 seeding assertions, in UTC, Asia/Kolkata and America/New_York. Covered:
+      - an empty database;
+      - the acceptance fixture through the hook;
+      - focus reloads after changes made elsewhere; a future-dated lending entry not counted;
+      - navigation to past cycles; lending unchanged by the selection; October compared with a current budget (140%, over);
+      - the past selection kept across reloads; reconciliation after deleting a cycle's only entry; "current" following a cycle-rule change;
+      - an archived category keeping its row;
+      - the midnight timer: the exact delay, firing, rescheduling, none while blurred, in the background or after unmount; foreground reload;
+      - exactly one AppState subscription while focused;
+      - navigating and reloading Home writes nothing (all tables byte-identical);
+      - a delete on Edit after leaving Home, undone from Home with an immediate update; a second undo does nothing; an expired undo restores nothing;
+      - a failed refresh keeps the last data; a failed first load, then Try again;
+      - no subscriptions or timers left; no console output.
+  - **Regression:** the T2.1 repository harness 277/277, T3.1 Quick Add 51/51, T3.2 transactions (including delete and undo) 116/116 and T4.1 onboarding 68/68, all rebuilt from the current code.
+  - **Other checks:**
+    - `npm run lint` and `npm run typecheck`: exit 0. `npm run format:check`: all formatted.
+    - `npx expo-doctor`: 20/20. `npx expo install --check`: "Dependencies are up to date".
+    - `npx expo export --platform android` (outside the repository): exit 0. The bundle contains Home's text ("Spending by category", "Lending · current outstanding", "Budget reached", "Back to current cycle") and no test modules.
+  - **npm audit (no fixes applied):** full 28 (4 high, 24 moderate); production 3 (moderate: `minimatch` GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4, through `@expo/fingerprint` and `expo`). The high findings are the development-only `parse5` (GHSA-wp8c-jm64-5g84) chain through `jsdom`, `@types/jsdom` and `jest-environment-jsdom`, accepted temporarily by the owner. `package.json` and `package-lock.json` are unchanged.
+- **UI correction after the owner's first Android look (2026-12-24 IST):** the owner opened Home on their Android phone before starting the functional checklist, found the layout not polished enough, and reported:
+  - Credits, Debits and Net as three narrow, tall cards, with "₹10,000.20" breaking as "₹10,00" / "0.20" and the hints wrapping;
+  - the floating + button covering transaction amounts and, at full scroll, the "See all transactions" button;
+  - a tall Lending section, bulky recent-transaction rows, and weak spacing and hierarchy.
+  - **Causes, from source inspection:**
+    - **Amount wrapping:** each card had `flexBasis: 96` in a wrapping row, so it was about a third of the screen (about 100 dp on a 360 dp phone), narrower than a 22 sp bold "₹10,000.20". Android then broke the amount inside the number.
+    - **+ button overlap:** the button floats over the scroll view, and only the content's bottom padding kept clear of it. While scrolling, rows passed under it. Source analysis doesn't fully explain the overlap the owner saw at full scroll; reserving the area outside the scroll view removes it either way.
+    - **Bulky sections:** each recent row was a separately bordered card (60 dp minimum, boxed tags); Lending stacked a heading, a padded card and a note; "See all" and "Back to current cycle" were full-width buttons; sections were 24 dp apart.
+  - **Corrections (layout only; no calculation, data flow or behaviour changed):**
+    - **Summary (`SummaryCards.tsx`):** one full-width card. "Net this cycle" at 28 sp is the largest figure and has the whole width. Below a divider, Credits and Debits (18 sp, with "Excluding refunds" and "After refunds") sit in two columns.
+      - Each column is as wide as its content and the row wraps, so when both don't fit (a narrow screen, a large font or a very large amount), Debits moves below Credits instead of an amount breaking.
+      - Amounts are never shortened, abbreviated, ellipsized or shrunk; `formatPaise` is unchanged.
+    - **+ button (`index.tsx`, replaced by the second correction below):** the scroll view now ended above a strip reserved for the button (56 dp plus 16 dp margins). `AddButton` is unchanged and sits inside the strip, so it can't cover content. While an undo is pending, the strip also holds the snackbar above the button. The Transactions tab and the bottom tabs are unchanged.
+    - **Cycle bar (`CycleNavigator.tsx`):** tighter spacing; "Back to current cycle" is a centred accent link (at least 44 dp tall). The arrows, disabled states, captions and year labels are unchanged.
+    - **Spending (`CategorySpendList.tsx`):** 28 dp icons and tighter spacing. The amount keeps its full width, long names wrap, and the budget bars and texts are unchanged.
+    - **Lending (`LendingSummary.tsx`):** a "Lending" heading with a muted "Current outstanding", and one compact card with both amounts and "Same for every cycle. Not counted as credits or debits."
+    - **Recent (`index.tsx`, `TxRow.tsx`):** the five rows sit in one card with dividers, using `TxRow`'s new `compact` look: no border of its own, a 32 dp icon, at least 44 dp tall, and "Refund" / "Archived" as muted metadata in the details line. `TxRow`'s default look (the Transactions tab) is unchanged. "See all" moved into the section header, right-aligned, wrapping below the heading when it doesn't fit; the bottom button was removed.
+    - **Spacing:** 16 dp between sections (was 24), muted supporting labels, and no fixed heights on text.
+  - **Files changed by the correction:** `app/(tabs)/index.tsx`, `src/components/SummaryCards.tsx`, `src/components/CycleNavigator.tsx`, `src/components/CategorySpendList.tsx`, `src/components/LendingSummary.tsx`, `src/components/TxRow.tsx`, `CHANGELOG.md`. `src/lib/home.ts`, `src/hooks/useHomeSummary.ts`, `AddButton`, `UndoSnackbar`, the undo store, the Transactions screen and the Settings correction are unchanged.
+  - **Verification of the correction (this machine; not Android):**
+    - `npm run lint`, `npm run typecheck` and `npm run format:check` pass.
+    - `npm test`: 11/11 suites, 469 passed, 15 skipped, 0 failed (unchanged).
+    - `npx expo export --platform android` (outside the repository): exit 0; the bundle contains the new labels.
+    - The layout was checked by reading the source only. No native rendering was available here, so narrow, standard and large screens, both themes, the largest font, large and negative amounts, long names, the empty state, five rows, budget bars and the pending snackbar still needed the owner's Android re-check (since done; see below).
+- **Second layout correction, after the owner's second Android look (2026-12-24 IST):** the owner found the summary, typography, category spending and compact Lending much improved, but did not approve the bottom of the screen: a large empty black band sat directly above the tab bar, and the recent transactions ended abruptly above it.
+  - **Cause, confirmed from source inspection:** the first correction put the + button (and the undo snackbar) in a fixed-height `View` after the `ScrollView`, about 88 dp tall (156 dp while an undo is pending). That strip was always visible and filled with the screen background (black in dark mode), and the scroll viewport ended above it.
+  - **Correction (`index.tsx` only):**
+    - The strip was removed. The `ScrollView` again fills the screen down to the tab bar.
+    - `AddButton` and `UndoSnackbar` are again absolutely positioned overlays, as on the Transactions tab. `AddButton` is unchanged: 56 dp, 16 dp from the bottom-right corner.
+    - The clearance is bottom padding inside the scroll content: 88 dp (the 56 dp button plus its 16 dp bottom margin plus a 16 dp gap), plus 68 dp while an undo is pending (the snackbar's 52 dp minimum height plus a 16 dp gap). At full scroll the last recent row and "See all" end above the button (and the snackbar). While scrolling, content may pass behind the button.
+    - No safe-area or tab-bar inset is added: the bottom tab bar already accounts for the system navigation, and the screen ends above it, so nothing is counted twice. The Transactions tab uses the same constants and approach.
+    - The snackbar is anchored 88 dp from the bottom, 16 dp above the button's top edge, and grows upwards when its text wraps, so it can't overlap the button.
+    - The content style's fixed 16 dp `paddingBottom` was replaced by this computed padding. Nothing else on Home changed.
+  - **Files changed by this correction:** `app/(tabs)/index.tsx`, `CHANGELOG.md`.
+  - **Verification of this correction (this machine; not Android):**
+    - `npm run lint`, `npm run typecheck` and `npm run format:check` pass.
+    - `npm test`: 11/11 suites, 469 passed, 15 skipped, 0 failed (unchanged).
+    - `git diff --check` is clean; the `docs/ARCHITECTURE.md` and `CLAUDE.md` checksums are unchanged; this correction changed no file other than `app/(tabs)/index.tsx` and `CHANGELOG.md`.
+    - Checked by reading the source only at the time; the owner's Android verification followed (below).
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** after the second layout correction, the owner completed the visual and functional verification and reported everything working correctly. The owner confirmed:
+  - the financial summary amounts are fully readable;
+  - Credits, Debits and Net are calculated correctly;
+  - linked refunds reduce spending;
+  - category spending is correct, and transactions in archived and unarchived categories stay included in the cycle totals;
+  - the five recent transactions behave as intended;
+  - the Settings salary cycle clipping is resolved;
+  - the black bottom strip from the first UI correction is gone;
+  - the last transaction scrolls completely above the floating + button;
+  - existing transaction functionality works correctly.
+
+  The owner approved the final Home dashboard. This records the owner's overall confirmation; it does not claim each individual checklist step was observed separately here. Content passing behind the floating + button while scrolling is accepted, because the last transaction scrolls fully above it, as the owner confirmed.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 8 files created, 5 modified, 0 deleted, as listed above. No dependency, schema or migration changes. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`) and `CLAUDE.md` (`aba2f7bd…08d44ef`) checksums are unchanged.
+- **Git:** commit, push, pull request and merge are pending, to be done by the owner.
+- **Architecture compliance:** screens → hooks → repositories; cycle maths only through `src/lib/cycle.ts`; money in integer paise through the existing helpers; soft-deleted rows excluded; no schema change; Expo Go compatible; no new dependency.
+- **Known issues and follow-ups:**
+  - **Budgets and lending couldn't be checked on a device:** budgets can't be created until T6.1 and lending entries until T5.1, so on the phone Home shows no budget bars and ₹0 lending. Both are verified only with fictional data in tests.
+  - **Past budgets:** budget amounts have no history (Section 7.5), so past cycles are compared with today's amounts. Home says so; changing a budget changes how past cycles look.
+  - **"See all transactions"** opens the Transactions tab without a cycle filter. Cross-screen filtering wasn't in scope.
+  - **The undo on Home** is reachable only through the Edit screen opened from Home. Leaving Home any other way ends it, as on the Transactions tab. The `keepUndo` handling is screen-level and was checked by code review, not by the hook harness.
+  - **The midnight timer** runs only while Home is focused and the app is active. Other changes of day are picked up on focus or return to the foreground.
+  - **Content behind the + button while scrolling:** rows can pass behind the floating button mid-scroll. Accepted by the owner, because at full scroll the last transaction clears it (confirmed on Android).
+  - **Snackbar at very large fonts:** the scroll padding allows for a one-line snackbar. If the undo message wraps at the largest font, the bar grows upwards and, at full scroll, can cover the bottom of the last row while it's shown. It never overlaps the + button.
+  - **Extreme amounts at the largest font:** if a single amount is wider than the whole card (for example Net in crores at the largest font), it still wraps within the card, complete but over two lines.
+  - **Device coverage:** the owner's acceptance was on their own Android phone; other screen sizes and the largest font size weren't separately reported.
+
 ### T4.1 — Onboarding + cycle setting
 
-- **Status:** Implemented and verified, with one known visual defect (below) that the owner approved deferring to T4.2. The Section 13 acceptance criterion ("changing the day affects only current and future cycles; past cycle totals are unchanged") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's functional Android verification below. **Pending:** the Git commit, push, pull request and merge.
+- **Status:** Completed, with one known visual defect (below) that the owner approved deferring to T4.2. The Section 13 acceptance criterion ("changing the day affects only current and future cycles; past cycle totals are unchanged") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's functional Android verification below.
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t4-1-onboarding-cycle-settings` (from `2369ea8`)
 - **Files created:** `app/cycle.tsx`, `src/components/Onboarding.tsx`, `src/components/CycleDayPicker.tsx`, `src/components/CyclePreview.tsx`, `src/hooks/useOnboarding.ts`, `src/hooks/useCycleSettings.ts`, `__tests__/cycleChange.test.ts`
@@ -106,6 +260,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - **Duplicated helpers:** `CycleButton` is shared by the two cycle screens; the button helpers in other screens remain duplicated.
   - **Settings title clipping (open):** the "Salary cycle" title in the Settings row is partially clipped above its subtitle. The behaviour is unaffected. The owner approved merging T4.1 with this defect and deferring a narrow UI correction to T4.2.
   - **Device checks:** the grid, font scaling and dark mode were covered only by the owner's manual Android checklist, not by automated tests.
+- **Commit:** `08d7c93` — `feat: add onboarding and salary cycle settings` (2026-12-24 01:27:06 IST; 7 files created, 6 modified, 0 deleted; 1,639 insertions, 14 deletions)
+- **Merge:** pull request #10, merge commit `bd3d1d6` (2026-12-24 01:28:38 IST), merged into `main`. Verified with read-only Git commands: `bd3d1d6` has parents `2369ea8` and `08d7c93`, its tree is identical to `08d7c93`, and it is on `origin/main`.
 
 ### T3.2 — List, search, filter, edit, delete with undo, refunds
 
