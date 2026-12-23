@@ -4,6 +4,7 @@ import type Ionicons from '@expo/vector-icons/Ionicons';
 import { and, asc, eq, isNull, max, ne, or, sql } from 'drizzle-orm';
 import type { ComponentProps } from 'react';
 
+import { orderCategories, orderFingerprint } from '../../lib/categories';
 import { categoryColors, type CategoryColor } from '../../theme/colors';
 import { budgets, categories, transactions } from '../schema';
 import {
@@ -230,4 +231,77 @@ export function listCategories(): Category[] {
     .where(isNull(categories.deletedAt))
     .orderBy(asc(categories.sortOrder), asc(categories.name))
     .all();
+}
+
+// Ids of categories used by any transaction or budget, soft-deleted ones and
+// inactive budgets included: the same rule softDeleteCategory enforces. For
+// display only; softDeleteCategory remains the final check.
+export function listCategoryIdsInUse(): string[] {
+  const db = database();
+  const ids = new Set<string>();
+  for (const row of db
+    .selectDistinct({ id: transactions.categoryId })
+    .from(transactions)
+    .all()) {
+    ids.add(row.id);
+  }
+  for (const row of db
+    .selectDistinct({ id: budgets.categoryId })
+    .from(budgets)
+    .all()) {
+    ids.add(row.id);
+  }
+  return [...ids];
+}
+
+// Sets the order of all live categories (archived ones included) in one
+// transaction: `orderedIds` must list every live category id exactly once.
+// `expectedFingerprint` is orderFingerprint() of the list the new order was
+// computed from; if the live categories no longer match it (another change
+// to the order, a type or the archived state), nothing is written and an
+// `invalid_input` error on `order` is thrown, so the caller can reload.
+// Only rows whose sort_order changes are written. Returns the live
+// categories in their new order.
+export function reorderCategories(
+  expectedFingerprint: string,
+  orderedIds: readonly string[],
+): Category[] {
+  return inTransaction((tx) => {
+    const live = tx
+      .select()
+      .from(categories)
+      .where(isNull(categories.deletedAt))
+      .all();
+    if (orderFingerprint(live) !== expectedFingerprint) {
+      throw new RepositoryError(
+        'invalid_input',
+        'the category order has changed',
+        'order',
+      );
+    }
+    const byId = new Map(live.map((row) => [row.id, row]));
+    if (
+      orderedIds.length !== live.length ||
+      new Set(orderedIds).size !== orderedIds.length ||
+      orderedIds.some((id) => !byId.has(id))
+    ) {
+      throw new RepositoryError(
+        'invalid_input',
+        'the new order must list every category once',
+        'order',
+      );
+    }
+    const now = Date.now();
+    orderedIds.forEach((id, index) => {
+      if (byId.get(id)?.sortOrder !== index) {
+        tx.update(categories)
+          .set({ sortOrder: index, updatedAt: now })
+          .where(and(eq(categories.id, id), isNull(categories.deletedAt)))
+          .run();
+      }
+    });
+    return orderCategories(
+      tx.select().from(categories).where(isNull(categories.deletedAt)).all(),
+    );
+  });
 }

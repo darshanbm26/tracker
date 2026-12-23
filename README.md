@@ -2,7 +2,7 @@
 
 A minimalist, local-first Android app for tracking personal expenses, income and lending.
 
-> **Status: early setup.** The app has placeholder navigation only (four tabs and an Add screen); no features are built yet. See [Running the app](#running-the-app).
+> **Status: in development.** The data layer and category management (Settings → Categories) are built; the other screens are still placeholders. See [Running the app](#running-the-app).
 
 ## What it is
 
