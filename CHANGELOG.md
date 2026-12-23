@@ -8,6 +8,140 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T1.2 — Seed + repositories
+
+- **Status:** Completed. Both Section 13 acceptance criteria are satisfied:
+  - "First launch seeds exactly once" was verified natively on the owner's Android phone in Expo Go.
+  - "Repositories never return soft-deleted rows" was verified by the Node stand-in tests of the real repository code. No screen calls the repositories yet, so they couldn't be exercised on the device.
+- **Date:** 2026-12-23
+- **Branch:** `feature/t1-2-seed-repositories` (from `db912aa`)
+- **Files created:** `src/db/seed.ts`, `src/db/repositories/shared.ts`, `src/db/repositories/categories.ts`, `src/db/repositories/transactions.ts`, `src/db/repositories/people.ts`, `src/db/repositories/lending.ts`, `src/db/repositories/budgets.ts`, `src/db/repositories/settings.ts`
+- **Files modified:** `src/db/migrate.ts`, `src/theme/colors.ts`, `package.json`, `package-lock.json`, `CHANGELOG.md`
+- **Files deleted:** none
+- **Changes:**
+  - **Seeding (`src/db/seed.ts`)** runs at startup, after migrations and before the app becomes ready, inside the existing shared startup promise.
+    - It inserts the 17 default categories (Section 7.1) and the initial cycle rule (`start_day = 1`, `effective_from = 0`, Section 7.6) in one `BEGIN IMMEDIATE` transaction. Any failure rolls back every insert.
+    - Categories: exact names (en dash in the two Food names); 6 credit and 11 debit; global sort order 0–16; not archived; a colour from the new palette; an Ionicons icon.
+    - Every row gets an `expo-crypto` UUID v4 and one shared `Date.now()` for `created_at` and `updated_at`.
+    - No `app_settings` rows are seeded.
+  - **Seed-once rule (owner-approved D1):**
+    - The defaults are seeded only when `categories` and `cycle_settings` both have no rows at all, soft-deleted rows included.
+    - Both non-empty: skipped.
+    - Only one non-empty, or both empty while people, lending entries, transactions, budgets or app settings have rows: an "unexpected state" error. The app stops on the existing error screen, and nothing is changed or repaired.
+    - Assumptions:
+      - Rows are never physically deleted, so a row that ever existed stays.
+      - Screens appear only after seeding, so the user can't create data first.
+    - Limitation: a future restore or import (T8) must keep both tables consistent.
+  - **Repositories (`src/db/repositories/`):** one module per architecture file. They are synchronous, as the Expo Drizzle driver is, and every transaction callback is synchronous.
+    - `shared.ts` holds:
+      - the database access;
+      - `inTransaction` (a `BEGIN IMMEDIATE` transaction);
+      - `newId` (`expo-crypto` `randomUUID`);
+      - the runtime validators;
+      - `RepositoryError`, with codes `not_found`, `invalid_input`, `duplicate`, `in_use`, `incompatible_category` and `protected`;
+      - a shared soft-delete helper.
+    - Writable fields are listed explicitly; `id`, `created_at`, `updated_at`, `deleted_at` and `linked_transaction_id` can't be written by callers.
+    - Updates keep `created_at` and set `updated_at`. Soft deletes set `deleted_at` and `updated_at`. There are no hard deletes.
+    - Every list excludes soft-deleted rows. Archived categories stay listed, for history.
+    - Updating a missing or deleted row is `not_found`. Soft-deleting a missing id is `not_found`. Soft-deleting an already deleted row is a no-op that keeps the original `deleted_at`.
+  - **Runtime validation:**
+    - Trimmed names counted in code points: category 1–30, person 1–40.
+    - Notes at most 200 characters for transactions and lending entries; none for people, because Section 7.3 sets none. Blank notes are stored as null.
+    - Allowed values for the enum columns, taken from the schema.
+    - Positive safe-integer paise; safe-integer, non-negative timestamps; `start_day` an integer 1–31; boolean flags; category colours from the palette.
+    - App setting keys and values (D9): `theme` is `system`/`light`/`dark`; `app_lock_enabled` and `onboarding_done` are `'0'`/`'1'`; `last_backup_at` is a decimal epoch-millisecond string within the safe-integer range; `currency` is `INR`.
+  - **Rules that span tables (D3), each checked inside one transaction:**
+    - References must be live: the category of a transaction or budget, the person of a lending entry.
+    - A transaction's category must be `both` or the same type as the transaction.
+    - Budgets need a `debit` or `both` category, with at most one active, live budget per category.
+    - A category type change must keep every transaction (soft-deleted ones included) compatible, and can't make a category with budgets `credit`.
+    - Categories (Section 8.3) and people with any reference, soft-deleted ones included, can't be soft-deleted: `in_use`. This keeps history and future undo intact.
+    - Category name uniqueness is checked before writing, with the same ASCII-only `lower()` as the database index.
+  - **Cycle settings: append-only (D4, an owner-approved exception):**
+    - Section 13 asks for create, update, softDelete and list for every table. Section 8.2 and decision D7 require cycle history to be kept, and every row the app creates is in effect immediately.
+    - `createCycleSetting` inserts a new rule. `listCycleSettings` returns live rules in chronological order.
+    - `updateCycleSetting` and `softDeleteCycleSetting` exist for the Section 13 API but are guarded:
+      - for a live row they throw `protected` and change nothing;
+      - invalid input is `invalid_input`;
+      - a missing row is `not_found`;
+      - for an already deleted row, update is `not_found` and soft delete is a no-op.
+    - There are no scheduled rules, same-day corrections or history edits. Cycle calculations are left to T1.3, and the cycle-change workflow to T4.1.
+  - **Category palette:** `categoryColors` in `src/theme/colors.ts` holds ten fixed colours: teal, cyan, blue, violet, purple, pink, orange, amber, brown and slate.
+    - Each has at least 3:1 contrast on both themes' backgrounds and surfaces. Green and red are left out so they can't be confused with amount colours.
+    - Existing theme tokens are unchanged.
+  - **Icons:** typed as Ionicons names (`ComponentProps<typeof Ionicons>['name']`), the single icon set from T0.3. At runtime only "non-empty text" is checked. All 17 seed icons were checked against the installed Ionicons glyph map.
+  - **Development log (`src/db/migrate.ts`, `__DEV__` only):** adds `seed=applied|skipped`, plus category counts (live by type, and all rows including deleted) and cycle-setting counts (live and all).
+    - Only counts are logged: no values, names, notes or paths.
+    - A failure while logging only prints a warning.
+  - **Refunds (D5, deferred to T3.2):**
+    - The transaction API never writes `linked_transaction_id`, so creates leave it null and updates keep any existing link.
+    - Not done in T1.2:
+      - creating and linking refunds;
+      - the refund category rule and its conflict with category compatibility (Section 7.2);
+      - guarding edits or deletion of linked transactions.
+- **Dependencies:** `expo-crypto` ~58.0.9, installed with `npx expo install expo-crypto`. Section 5 specifies it for UUIDs; Hermes has no global `crypto`.
+  - It is included in Expo Go and ships no config plugin; `app.json` is unchanged.
+  - The lockfile added exactly one package, `expo-crypto@58.0.9`. No other package changed and none were removed.
+  - npm repeated the existing esbuild install-scripts warnings.
+- **Security (`npm audit`):** unchanged by `expo-crypto`.
+  - Full audit: 17 before and 17 after (11 high, 6 moderate), with the same advisory set.
+  - Production audit (`--omit=dev`): 13 before and 13 after (11 high, 2 moderate).
+- **Verification performed (2026-12-23):**
+  - **Node stand-in tests: 188 assertions passed, 0 failed**, over 17 launch processes, each on a disposable database outside the repository. That is 163 distinct checks: setup runs repeated `fresh` once and the failed-seed scenario three times.
+    - **What's real and what's a stand-in:** the tests run the real `src/db` code: the startup hook, migrations, seed and every repository. Stand-ins replace `expo-sqlite` (Node's `node:sqlite`, foreign keys off by default as in expo-sqlite, with test-only failure injection), `expo-crypto` (Node's `randomUUID`) and React's hooks (effects run immediately). **This is not Android and not the native module.**
+    - **Seeding:**
+      - exactly 17 categories (6 credit, 11 debit) and 1 cycle row, with exact names, types, colours, icons and sort orders;
+      - valid, unique UUID v4 ids; equal epoch-millisecond timestamps;
+      - repeated, overlapping and relaunched startup adds nothing (the database stays byte-identical);
+      - renames, archiving and soft deletes survive, and deleting every category doesn't re-seed;
+      - an injected failure on the cycle insert rolls back all 17 categories and leaves the migration history intact; the next launch seeds normally;
+      - category-only, cycle-only and other-data-only states each end in the error state with no rows changed;
+      - foreign keys on and the migration history unchanged.
+    - **Repositories, all seven tables:**
+      - create, update, list and soft delete;
+      - `created_at` kept, and `updated_at` and `deleted_at` handled correctly (with a controllable clock);
+      - repeated soft delete is a no-op; missing and deleted rows give `not_found`;
+      - protected fields can't be written;
+      - invalid runtime input is rejected, including text amounts, NaN, Infinity, fractions, unsafe integers, out-of-range values, wrong types and invalid setting values;
+      - every rule that spans tables;
+      - cycle `protected` behaviour, with the rows byte-identical after each rejected call;
+      - the database's foreign-key and uniqueness backstops;
+      - injected write failures inside repository transactions roll back;
+      - error messages don't echo input values;
+      - `integrity_check` and `foreign_key_check` are clean;
+      - all tables are byte-identical after closing and reopening, and no list returns a deleted row.
+    - **Test problems along the way:** 12 assertions first failed because of mistakes in the test, not the code. The UUID regex expected five characters in the variant group, and two `createdAt` baselines used the wrong reference time. After fixing the test, all 188 passed.
+  - `npm run lint` and `npm run typecheck`: exit 0. `npm run format:check`: all formatted.
+  - `npx expo-doctor`: 20/20. `npx expo install --check`: "Dependencies are up to date".
+  - `npx expo export --platform android` (output outside the repository): exit 0. The seed data and migration SQL are in the production bundle.
+    - The repositories aren't in it yet: no screen or hook imports them, so the bundler drops them.
+    - The development log is stripped.
+  - `git diff --check` was clean, and `git diff --no-index --check` was clean for all 8 new untracked files.
+  - `docs/ARCHITECTURE.md` SHA-256 is unchanged (`e24c3d09505c1d73f4de12201d1be29cb815719319a170742b5771123f68236a`). `CLAUDE.md`, the schema, `client.ts`, the migrations, the screens, `README.md`, `app.json`, the configs, `.gitignore` and `LICENSE` are identical to `HEAD`.
+  - No database, data, secret or build-output files are in the working tree.
+- **Android verification by the owner (2026-12-23, Expo Go, the owner's Android phone; native startup and seeding, not the stand-ins):**
+  - First launch:
+    - the Android bundle completed;
+    - `foreign_keys=1`; all seven tables present;
+    - migration history exactly one row, journal `0000_init@1798024832668`;
+    - **`seed=applied`**; categories live=17 (credit 6, debit 11, both 0), all=17; cycle_settings live=1, all=1.
+  - Second launch (Metro reload): **`seed=skipped`**. Category and cycle counts, foreign keys and migration history unchanged.
+  - Third launch: **`seed=skipped`**. Category and cycle counts, foreign keys and migration history unchanged.
+  - The owner also confirmed the remaining UI regression checks.
+  - This seeded the owner's real `tracker.db` with the 17 approved default categories and the initial cycle rule. No synthetic records were added to it.
+  - **What each kind of testing covers:**
+    - The Android results above cover native startup, migrations and seed-once behaviour.
+    - The repositories (create, update, soft delete, list, the rules that span tables, and the append-only cycle settings) were verified only by the Node stand-in tests of the real code: 188/188 assertions across 163 distinct checks.
+- **Known issues and follow-ups:**
+  - Maximum amount (D6): still undecided. Section 7.2 gives "₹10,00,00,000", which is 10¹⁰ paise, and "1,000,000,000 paise", which is ₹1 crore. Repositories accept any positive safe integer; that bound is a technical limit, not the business maximum. This must be settled before the money validation in T1.3.
+  - Refunds (D5): deferred to T3.2, including the conflict between the same-category rule and the category compatibility rule. The seeded "Refund" credit category is seeded as specified.
+  - Category name uniqueness is ASCII-only, matching the database index.
+  - Icons are checked by type only; checking imported icon names at runtime is left for import (T8).
+  - "Start of today" for new cycle rules is the caller's job, through `cycle.ts` (T1.3, T4.1).
+  - If the device clock goes backwards, `updated_at` can end up earlier than `created_at`.
+  - Unchanged from earlier tasks: the esbuild advisory GHSA-67mh-4wv8-2f99 (development only, through `drizzle-kit`); the `plist`/`minimatch` advisories; the deprecated `eslint` 9 notice; Fast Refresh of `client.ts` opening a second connection in development; deep links during loading untested; and the APK-size review planned for T9.2.
+- **Pending:** the commit hash, pull request number and merge details, once the owner completes the Git operations.
+
 ### T1.1 — Schema + migrations
 
 - **Status:** Completed. Both Section 13 acceptance criteria passed, confirmed by the owner on an Android phone in Expo Go: 20/20 initial checks, 15/15 persistence checks, and 15/15 final regression checks after cleanup.
@@ -196,7 +330,14 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - On install, npm skipped the esbuild install scripts (not on its allow list). drizzle-kit works without them. npm also warns that `@esbuild-kit/esm-loader` and `@esbuild-kit/core-utils` are deprecated ("Merged into tsx"). Both come in through drizzle-kit.
   - New in T1.1: the esbuild advisory GHSA-67mh-4wv8-2f99, development only, through `drizzle-kit` (see Security). Re-check when `drizzle-kit` updates, and before release.
   - Unchanged from T0.3: the `plist`/`minimatch` advisories (re-check before release), the deprecated `eslint` 9 notice, and the APK-size review planned for T9.2.
-- **Pending:** the commit hash and the pull request and merge details, once they exist.
+- **Commit:** `2cdf1d2` — `feat: add drizzle schema and startup migrations`
+- **Merge:** pull request #4, merge commit `db912aa` (2026-12-23), merged into `main`
+- **Post-merge note (recorded during T1.2):** `drizzle/migrations.js` is generated by drizzle-kit and was committed as generated.
+  - It has trailing whitespace on line 12 and a blank line at the end of the file.
+  - `git diff --check` reported both when the owner staged the file.
+  - They are not a functional problem: the migration ran correctly in every test.
+  - The file was left unchanged.
+  - The earlier "`git diff --check` was clean" results in this entry covered tracked files only. Untracked new files weren't checked, which is why this issue only appeared at staging. From T1.2 on, untracked files are checked too.
 
 ### T0.3 — Base navigation and theme
 
