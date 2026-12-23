@@ -3,6 +3,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { useCycleSettings } from '../../src/hooks/useCycleSettings';
 import { useTheme } from '../../src/hooks/useTheme';
 import { minTouchTarget, spacing } from '../../src/theme/spacing';
 import { typography } from '../../src/theme/typography';
@@ -12,19 +13,22 @@ export default function SettingsScreen() {
   // Ignores repeated taps once navigation has started; released when this
   // screen is focused again.
   const navigating = useRef(false);
+  // Reloaded on focus, so a change made on the Salary cycle screen shows.
+  const { view, reload } = useCycleSettings();
 
   useFocusEffect(
     useCallback(() => {
       navigating.current = false;
-    }, []),
+      reload();
+    }, [reload]),
   );
 
-  const openCategories = () => {
+  const open = (path: '/categories' | '/cycle') => {
     if (navigating.current) {
       return;
     }
     navigating.current = true;
-    router.push('/categories');
+    router.push(path);
   };
 
   return (
@@ -37,9 +41,34 @@ export default function SettingsScreen() {
       >
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel={
+            view === null
+              ? 'Salary cycle'
+              : `Salary cycle, starts on day ${view.configuredDay}`
+          }
+          accessibilityHint="Opens the cycle start day setting"
+          onPress={() => open('/cycle')}
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons name="calendar-outline" size={22} color={colors.text} />
+          <View style={styles.rowText}>
+            <Text style={[styles.rowLabel, { color: colors.text }]}>
+              Salary cycle
+            </Text>
+            {view !== null ? (
+              <Text style={[styles.rowDetail, { color: colors.textMuted }]}>
+                {`Starts on day ${view.configuredDay}`}
+              </Text>
+            ) : null}
+          </View>
+          <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
+        </Pressable>
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+        <Pressable
+          accessibilityRole="button"
           accessibilityLabel="Categories"
           accessibilityHint="Opens category management"
-          onPress={openCategories}
+          onPress={() => open('/categories')}
           style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
         >
           <Ionicons name="pricetags-outline" size={22} color={colors.text} />
@@ -77,6 +106,17 @@ const styles = StyleSheet.create({
   rowLabel: {
     ...typography.body,
     flex: 1,
+  },
+  rowText: {
+    flex: 1,
+    paddingVertical: spacing.sm,
+  },
+  rowDetail: {
+    ...typography.body,
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: spacing.md,
   },
   message: {
     ...typography.body,
