@@ -8,6 +8,77 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T0.3 — Base navigation and theme
+
+- **Status:** Completed. Both Section 13 acceptance criteria passed (owner-confirmed on the phone, before and after the dependency fix).
+- **Date:** 2026-12-23
+- **Branch:** `feature/t0-3-navigation-theme`
+- **Files created:** `app/_layout.tsx`, `app/(tabs)/_layout.tsx`, `app/(tabs)/index.tsx`, `app/(tabs)/transactions.tsx`, `app/(tabs)/lending.tsx`, `app/(tabs)/settings.tsx`, `app/add.tsx`, `src/theme/colors.ts`, `src/theme/spacing.ts`, `src/theme/typography.ts`, `src/hooks/useTheme.ts`, `src/components/AddButton.tsx`
+- **Files modified:** `package.json`, `package-lock.json`, `app.json`, `README.md` (status line and "Running the app" intro), `CHANGELOG.md`
+- **Files deleted:** `App.tsx`, `index.ts` (replaced by the Expo Router entry point)
+- **Changes:**
+  - Entry point: `package.json` `main` changed from `index.ts` to `expo-router/entry`.
+  - Root layout (`app/_layout.tsx`): a stack holding the tabs (no header) and `add` presented as a modal titled "Add"; wrapped in Expo Router's `ThemeProvider` with a navigation theme built from our colour tokens; `<StatusBar style="auto" />`.
+  - Tabs (`app/(tabs)/_layout.tsx`): Expo Router's built-in JavaScript tabs (`expo-router/js-tabs`), in the order Home, Transactions, Lending, Settings, with Ionicons outline icons; active items use `accent`, inactive items use `textMuted`.
+  - Placeholder screens show one line of muted text each. No data, business logic or database access.
+  - `AddButton`: 56 dp round accent button with a + icon, `accessibilityLabel="Add transaction"`, shown only on Home and Transactions; opens `/add`. It is placed inside the screen content, above the tab bar and the system navigation.
+  - Add modal (`app/add.tsx`): placeholder text and a **Close** button (`router.back()`, min 44 dp).
+  - Theme tokens: `src/theme/colors.ts` (light and dark: background, surface, text, textMuted, border, accent, onAccent, credit, debit; `credit`/`debit` are reserved for amounts and not used yet), `spacing.ts` (8-pt grid; `minTouchTarget` 44), `typography.ts` (system font; body and button styles).
+  - `src/hooks/useTheme.ts`: picks light or dark tokens from React Native's `useColorScheme()`; light if the system reports no preference.
+  - `app.json`: `userInterfaceStyle` `light` → `automatic`; added `scheme: "tracker"` and the `expo-router` plugin (added by `npx expo install`). Name `Tracker`, slug `tracker` and package `com.darshanbm26.tracker` unchanged.
+- **Dependencies added** (versions selected by `npx expo install` for SDK 58):
+  - `expo-router` 58.1.2: routing, tabs, modal stack and navigation theming (Section 5).
+  - `react-native-safe-area-context` 5.11.1, `react-native-screens` 4.31.0, `expo-linking` 58.0.18, `expo-constants` 58.0.16: required peers of `expo-router`.
+  - `@expo/vector-icons` 15.1.1: Ionicons for the tab and + icons (Section 5; one icon set only).
+  - `expo-system-ui` 58.0.7: makes `userInterfaceStyle` work in Android builds other than Expo Go.
+  - npm also installed automatic peer packages: `@expo/metro-runtime` 58.0.19 (required peer of `expo-router`), plus `react-native-reanimated` 4.8.1, `react-native-gesture-handler` 3.5.1, `react-native-worklets` 0.14.3 and `react-dom` 19.3.1. The last four don't match the versions SDK 58 lists (4.7.1, ~3.3.0, 0.13.3, 19.3.0). They come from `expo-router`'s drawer and web support, and npm printed an `ERESOLVE overriding peer dependency` warning for `react-dom`. None of them is included in the Android bundle (see Verification). *Resolved later in T0.3:* all four are now pinned to the SDK 58 versions (see Dependency compatibility fix).
+  - No existing package changed version and none was removed.
+- **Decisions:**
+  - Used `expo-router/js-tabs`; the `Tabs` export from `expo-router` is deprecated in this version.
+  - Tab icons take their colour from the theme tokens based on focus, rather than from the tab bar's `ColorValue` (which allows `null` and numbers that Ionicons doesn't accept). This keeps strict types without casts.
+  - Typed routes and a `@/` path alias were not enabled; imports are relative (owner decision).
+  - `useTheme` lives in `src/hooks/` (owner decision).
+  - The four placeholder screens repeat one small style block; a shared placeholder component would have been an extra file outside the approved scope.
+- **Verification by Claude Code (2026-12-23):**
+  - `npm run lint`: exit 0. `npm run typecheck`: exit 0 (after fixing a tab icon type error found by strict mode). `npm run format:check`: all matched files formatted.
+  - `npx expo install --check`: "Dependencies are up to date".
+  - `npx expo-doctor`: **19/20**. Failed check: "Missing peer dependency: expo-font, required by @expo/vector-icons … Your app may crash outside of Expo Go without this dependency." `expo-font` 58.0.12 is present through `expo`, so Expo Go is unaffected. *Historical, resolved:* fixed by the dependency compatibility fix below (Expo Doctor now 20/20).
+  - `npx expo config --type introspect`: `userInterfaceStyle: 'automatic'`, `scheme: 'tracker'`, Android `uiMode` config change and `expo_system_ui_user_interface_style` resource present; name, slug and package unchanged.
+  - `npx expo export --platform android`, output outside the repository: succeeded (Hermes bundle 2.6 MB). A source-map export lists 1,172 modules, including all 12 new project files, and no modules from `react-native-reanimated`, `react-native-gesture-handler`, `react-native-worklets`, `react-dom` or `react-native-drawer-layout`.
+  - `npx expo start --tunnel`, run for 120 seconds: Metro started and reported waiting on an Expo tunnel URL; no errors. Stopped by the time limit.
+  - `npm audit`: unchanged from T0.2 (13 entries from the same three advisories in `plist` and `minimatch`). No fix, downgrade or override performed.
+  - `docs/ARCHITECTURE.md` SHA-256 unchanged; `CLAUDE.md`, `LICENSE`, `.gitignore`, `tsconfig.json` and the ESLint and Prettier configs unchanged. `git diff --check` clean. No secrets, tunnel URLs or data files among the new files.
+- **`expo-font` attempt by Claude Code (2026-12-23, owner-approved): failed, nothing installed.** *Historical, resolved by the dependency compatibility fix below; not a current blocker.*
+  - `npx expo install expo-font` (SDK version ~58.0.12) wrote `expo-font` to `package.json`, then its `npm install` step failed: `ERESOLVE could not resolve … While resolving: react-dom@19.3.1 … Found: react@19.3.0 … Conflicting peer dependency: react@19.3.1`. The lockfile was not changed.
+  - `package.json` was restored to its state before the attempt, so it matches the lockfile again. No package versions changed.
+  - Cause: the `react-dom` 19.3.1 that npm auto-installed earlier in T0.3 needs `react` ^19.3.1, but SDK 58 pins `react` 19.3.0.
+  - Read-only checks: with the lockfile at that point, `npm install --dry-run` and `npm ci --dry-run` both failed with the same `ERESOLVE` error, so a fresh install of the branch would have failed (since resolved). The local `node_modules` stayed intact, so the app kept running on this machine.
+  - Read-only checks: `expo-modules-autolinking` shows that a native Android build would link `react-native-reanimated` 4.8.1, `react-native-gesture-handler` 3.5.1 and `react-native-worklets` 0.14.3 (SDK 58 lists 4.7.1, ~3.3.0 and 0.13.3), although the app's JavaScript doesn't use them. This is a risk for the native build (T9.2), not for Expo Go.
+  - Dry runs (no changes made) showed that both candidate fixes resolve: pinning all four auto-installed packages to the SDK 58 versions plus `expo-font`, or pinning only `react-dom` 19.3.0 plus `expo-font`.
+  - Re-check after restoring `package.json`: lint, typecheck and format check pass; `npx expo install --check` "Dependencies are up to date"; `npx expo-doctor` still 19/20 (same `expo-font` warning); `npm audit` unchanged (13 entries); `git diff --check` clean; architecture checksum unchanged.
+- **Dependency compatibility fix by Claude Code (2026-12-23, owner-approved Option A):**
+  - Ran `npx expo install react-dom react-native-reanimated react-native-gesture-handler react-native-worklets expo-font`. It succeeded.
+  - New direct dependencies at the SDK 58 versions from `expo/bundledNativeModules.json`: `expo-font` ~58.0.12 (58.0.12), `react-dom` 19.3.0, `react-native-reanimated` 4.7.1, `react-native-gesture-handler` ~3.3.0 (3.3.0), `react-native-worklets` 0.13.3.
+  - Reasons: `expo-font` is a required native peer of `@expo/vector-icons`. The other four were already installed as automatic peers at non-SDK versions; pinning them fixes the `react-dom`/`react` conflict and aligns the native modules a future Android build would compile. They exist to lock versions only and must not be used to add features.
+  - Lockfile: 4 version changes (`react-dom` 19.3.1 → 19.3.0, `react-native-reanimated` 4.8.1 → 4.7.1, `react-native-gesture-handler` 3.5.1 → 3.3.0, `react-native-worklets` 0.14.3 → 0.13.3); no packages added or removed; 5 packages lost npm's "peer" flag (metadata only). No other version changed.
+  - `npx expo install` also added an `expo-font` entry to the `app.json` plugins. `app.json` was outside this step's approved scope, and the plugin does nothing without options (it only embeds custom fonts; the app uses the system font), so the entry was removed and `app.json` restored to its pre-step content. Expo Doctor passes without it.
+  - No `--force`, `--legacy-peer-deps`, `npm audit fix` or dependency overrides used.
+- **Verification by Claude Code after the fix (2026-12-23):**
+  - `npm install --dry-run` and `npm ci --dry-run`: both succeed ("up to date").
+  - Clean `npm ci` from copies of `package.json` and `package-lock.json` in a temporary folder outside the repository: 782 packages installed, exit 0, no peer-dependency warnings (only the known ESLint 9 deprecation notice); `npm ls --all` reports no invalid or missing packages. The repository's `node_modules` was not touched.
+  - `npm run lint`: exit 0. `npm run typecheck`: exit 0. `npm run format:check`: all matched files formatted.
+  - `npx expo-doctor`: **20/20 checks passed**. `npx expo install --check`: "Dependencies are up to date".
+  - `npx expo export --platform android` (output outside the repository): succeeded; 1,172 modules including all 12 project files; still no modules from `react-native-reanimated`, `react-native-gesture-handler`, `react-native-worklets` or `react-dom`. The bundle file name (a content hash) is identical to the export before the fix, so the app's JavaScript bundle is unchanged.
+  - `npm audit`: unchanged, 13 entries (11 high, 2 moderate) from the same three advisories in `plist` and `minimatch`.
+  - `git diff --check` clean; `docs/ARCHITECTURE.md` SHA-256 unchanged.
+- **Verification by the owner (2026-12-23, before the dependency fix):** tested on the owner's Android phone in Expo Go: **32/32 manual test cases passed**, covering app startup, all four tabs, the + button's visibility and behaviour, opening and closing the Add modal from Home and from Transactions, Android back navigation, light and dark themes, live system theme switching, status bar appearance, and general usability, alignment and stability. Both acceptance criteria were met in this run.
+- **Verification by the owner (2026-12-23, after the dependency fix):** restarted the app with `npx expo start --tunnel --clear` and verified it on the owner's Android phone in Expo Go: **passed**. The 32/32 results above remain valid. **Both acceptance criteria passed.**
+- **Known issues and follow-ups (not blockers for T0.3):**
+  - Native-build consideration (T9.2): Android autolinking would compile `react-native-reanimated`, `react-native-gesture-handler` and `react-native-worklets` (now at SDK 58 versions) into the APK even though the app doesn't use them. Review their effect on build and APK size (target ≈ 20–30 MB) then.
+  - Security: the 13 `npm audit` entries (three advisories in `plist` and `minimatch`) remain; re-check when compatible Expo updates are available and before any production release.
+  - `eslint` 9.39.5 (the version Expo tooling selected) is marked deprecated by npm; the notice appears on install. Unchanged since T0.2.
+- **Pending:** commit hash to be added once the commit exists.
+
 ### T0.2 — Create the Expo app in the existing repo
 
 - **Status:** Completed. Both Section 13 acceptance criteria passed (see Verification).
@@ -61,9 +132,10 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - Assessment: both appear to have low exposure under the current Android-only, managed (Expo Go) development workflow, because they are mainly associated with Node-side build tooling rather than code in the app on the phone. They are not ruled out entirely.
   - No compatible fix was found within the installed Expo dependency ranges: the patched versions are outside the ranges `simple-plist` and `@expo/fingerprint` accept, and npm's only suggestion is downgrading to `expo@52`.
   - No `npm audit fix`, forced fix, downgrade or override was performed.
+- **Commit:** `475e844` — `chore: create expo app with strict typescript, eslint and prettier`
+- **Merge:** pull request #2, merge commit `7dacbf0` (2026-12-23), merged into `main`. Verified with read-only Git commands by Claude Code: `7dacbf0` has parents `e2087fe` and `475e844`, its tree is identical to `475e844`, and it is on `origin/main`.
 - **Pending:**
   - Re-check these advisories when compatible Expo updates become available, and before any production release.
-  - Commit hash to be added once the commit exists.
 - **Notes:** `.expo/` and `node_modules/` are created locally and are ignored.
 
 ### T0.1 — Repository Hygiene

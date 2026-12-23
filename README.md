@@ -2,7 +2,7 @@
 
 A minimalist, local-first Android app for tracking personal expenses, income and lending.
 
-> **Status: early setup.** The Expo app exists as a blank placeholder; no features are built yet. See [Running the app](#running-the-app).
+> **Status: early setup.** The app has placeholder navigation only (four tabs and an Add screen); no features are built yet. See [Running the app](#running-the-app).
 
 ## What it is
 
@@ -80,7 +80,7 @@ The full design, data model, business rules and build plan are in [docs/ARCHITEC
 
 ## Running the app
 
-The app is a blank Expo (SDK 58) TypeScript project. It shows a single placeholder screen; no features exist yet.
+The app is an Expo (SDK 58) TypeScript project using Expo Router. It has four placeholder tabs (Home, Transactions, Lending, Settings) and a placeholder Add screen, and it follows the phone's light/dark setting. No features exist yet.
 
 ### Prerequisites
 
