@@ -12,6 +12,11 @@ import {
   checkNote,
   compatibleCategories,
   dateErrorMessage,
+  defaultRefundDate,
+  paiseToAmountText,
+  transactionChanges,
+  type FormContext,
+  type ValidTransaction,
   NOTE_HINT,
   NOTE_MAX_LENGTH,
   noteErrorMessage,
@@ -266,5 +271,243 @@ describe('validateTransactionForm', () => {
     expect(dateErrorMessage('too_late')).toContain('tomorrow');
     expect(dateErrorMessage('invalid')).not.toBe('');
     expect(dateErrorMessage('too_early')).toContain('1970');
+  });
+});
+
+describe('editing (T3.2 D1, Section 5 of the approval)', () => {
+  const stored = new Date(2026, 11, 20, 7, 41, 3, 77).getTime();
+  const existing = { occurredAt: stored, categoryId: 'old' };
+
+  it('turns paise back into editable amount text without floating point', () => {
+    expect(paiseToAmountText(12050)).toBe('120.50');
+    expect(paiseToAmountText(12000)).toBe('120');
+    expect(paiseToAmountText(5)).toBe('0.05');
+    expect(paiseToAmountText(100)).toBe('1');
+    expect(paiseToAmountText(MAX_TRANSACTION_PAISE)).toBe('10000000');
+    for (const paise of [1, 99, 101, 12345, MAX_TRANSACTION_PAISE - 1]) {
+      expect(checkAmount(paiseToAmountText(paise))).toEqual({
+        ok: true,
+        paise,
+      });
+    }
+    expect(() => paiseToAmountText(0)).toThrow(RangeError);
+    expect(() => paiseToAmountText(1.5)).toThrow(RangeError);
+  });
+
+  it('keeps occurredAt exactly when the date is unchanged', () => {
+    const result = validateTransactionForm(
+      form({ categoryId: 'food', date: { year: 2026, month: 12, day: 20 } }),
+      CATEGORIES,
+      NOW,
+      { existing: { occurredAt: stored, categoryId: 'food' } },
+    );
+    expect(result.ok && result.input.occurredAt).toBe(stored);
+  });
+
+  it('keeps the original time of day when the date changes', () => {
+    const result = validateTransactionForm(
+      form({ categoryId: 'food', date: { year: 2026, month: 12, day: 2 } }),
+      CATEGORIES,
+      NOW,
+      { existing: { occurredAt: stored, categoryId: 'food' } },
+    );
+    expect(result.ok && result.input.occurredAt).toBe(
+      new Date(2026, 11, 2, 7, 41, 3, 77).getTime(),
+    );
+  });
+
+  it('lets the row keep its archived category, but offers no other archived one', () => {
+    expect(checkCategory('old', 'debit', CATEGORIES, 'old')).toBeNull();
+    expect(checkCategory('old', 'debit', CATEGORIES)).toBe('archived');
+    expect(checkCategory('old', 'debit', CATEGORIES, 'food')).toBe('archived');
+    expect(checkCategory('old', 'credit', CATEGORIES, 'old')).toBe(
+      'incompatible',
+    );
+    expect(
+      compatibleCategories(CATEGORIES, 'debit', 'old').map((c) => c.id),
+    ).toEqual(['gift', 'food', 'old']);
+    expect(
+      compatibleCategories(CATEGORIES, 'credit', 'old').map((c) => c.id),
+    ).toEqual(['salary', 'gift', 'bonus']);
+    expect(
+      compatibleCategories(CATEGORIES, 'debit', 'gone').map((c) => c.id),
+    ).toEqual(['gift', 'food']);
+    expect(
+      categoryAfterTypeChange('old', 'credit', CATEGORIES, 'old'),
+    ).toBeNull();
+    const result = validateTransactionForm(
+      form({ categoryId: 'old' }),
+      CATEGORIES,
+      NOW,
+      { existing },
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it('lists only the fields that changed', () => {
+    const base: ValidTransaction = {
+      type: 'debit',
+      amountPaise: 100,
+      categoryId: 'food',
+      occurredAt: stored,
+      note: null,
+      paymentMode: 'upi',
+    };
+    expect(transactionChanges(base, base)).toEqual({});
+    expect(
+      transactionChanges(
+        {
+          type: 'credit',
+          amountPaise: 200,
+          categoryId: 'gift',
+          occurredAt: stored + 1,
+          note: 'x',
+          paymentMode: 'cash',
+        },
+        base,
+      ),
+    ).toEqual({
+      type: 'credit',
+      amountPaise: 200,
+      categoryId: 'gift',
+      occurredAt: stored + 1,
+      note: 'x',
+      paymentMode: 'cash',
+    });
+    expect(
+      transactionChanges({ ...base, note: null }, { ...base, note: null }),
+    ).toEqual({});
+  });
+});
+
+describe('refunds (T3.2 D6, D7)', () => {
+  const originalDate: LocalDate = { year: 2026, month: 12, day: 20 };
+  const refund: FormContext = {
+    refund: { categoryId: 'food', originalDate, maxPaise: 5000 },
+  };
+  const values = (changes: Partial<TransactionFormValues> = {}) =>
+    form({ type: 'debit', categoryId: null, amountText: '50', ...changes });
+
+  it('is always a credit in the original category, whatever the form holds', () => {
+    const result = validateTransactionForm(values(), CATEGORIES, NOW, refund);
+    expect(result).toEqual({
+      ok: true,
+      input: expect.objectContaining({
+        type: 'credit',
+        categoryId: 'food',
+        amountPaise: 5000,
+        occurredAt: NOW,
+      }),
+    });
+  });
+
+  it('accepts an archived original category', () => {
+    const archived: FormContext = {
+      refund: { categoryId: 'old', originalDate, maxPaise: 5000 },
+    };
+    expect(
+      validateTransactionForm(values(), CATEGORIES, NOW, archived).ok,
+    ).toBe(true);
+  });
+
+  it('allows up to the refundable amount and no more', () => {
+    const over = validateTransactionForm(
+      values({ amountText: '50.01' }),
+      CATEGORIES,
+      NOW,
+      refund,
+    );
+    expect(over).toEqual({ ok: false, errors: { amount: 'above_refundable' } });
+    expect(amountErrorMessage('above_refundable', refund)).toContain('₹50');
+    expect(
+      amountErrorMessage('above_refundable', {
+        refund: { categoryId: 'food', originalDate, maxPaise: 0 },
+      }),
+    ).toBe('This expense is already fully refunded.');
+  });
+
+  it('cannot be dated before its original, but may be the same day', () => {
+    const before = validateTransactionForm(
+      values({ date: { year: 2026, month: 12, day: 19 } }),
+      CATEGORIES,
+      NOW,
+      refund,
+    );
+    expect(before).toEqual({ ok: false, errors: { date: 'before_original' } });
+    expect(
+      validateTransactionForm(
+        values({ date: originalDate }),
+        CATEGORIES,
+        NOW,
+        refund,
+      ).ok,
+    ).toBe(true);
+    expect(dateErrorMessage('before_original')).toContain('before');
+  });
+
+  it('still applies the one-day future limit', () => {
+    const late = validateTransactionForm(
+      values({ date: { year: 2026, month: 12, day: 25 } }),
+      CATEGORIES,
+      NOW,
+      refund,
+    );
+    expect(late).toEqual({ ok: false, errors: { date: 'too_late' } });
+  });
+
+  it('defaults to today, or to an original dated tomorrow', () => {
+    expect(defaultRefundDate(originalDate, NOW)).toEqual(TODAY);
+    const tomorrow = { year: 2026, month: 12, day: 24 };
+    expect(defaultRefundDate(tomorrow, NOW)).toEqual(tomorrow);
+    expect(defaultRefundDate(TODAY, NOW)).toEqual(TODAY);
+  });
+});
+
+describe('a debit with refunds (T3.2 D6, D7)', () => {
+  const refunded: FormContext = {
+    refunded: {
+      minPaise: 3000,
+      latestDate: { year: 2026, month: 12, day: 21 },
+    },
+  };
+
+  it('cannot go below its refunded total', () => {
+    expect(
+      validateTransactionForm(
+        form({ amountText: '29.99', date: { year: 2026, month: 12, day: 20 } }),
+        CATEGORIES,
+        NOW,
+        refunded,
+      ),
+    ).toEqual({ ok: false, errors: { amount: 'below_refunded' } });
+    expect(
+      validateTransactionForm(
+        form({ amountText: '30', date: { year: 2026, month: 12, day: 20 } }),
+        CATEGORIES,
+        NOW,
+        refunded,
+      ).ok,
+    ).toBe(true);
+    expect(amountErrorMessage('below_refunded', refunded)).toContain('₹30');
+  });
+
+  it('cannot be dated after its earliest refund', () => {
+    expect(
+      validateTransactionForm(
+        form({ date: { year: 2026, month: 12, day: 22 } }),
+        CATEGORIES,
+        NOW,
+        refunded,
+      ),
+    ).toEqual({ ok: false, errors: { date: 'after_refund' } });
+    expect(
+      validateTransactionForm(
+        form({ date: { year: 2026, month: 12, day: 21 } }),
+        CATEGORIES,
+        NOW,
+        refunded,
+      ).ok,
+    ).toBe(true);
+    expect(dateErrorMessage('after_refund')).toContain('after');
   });
 });

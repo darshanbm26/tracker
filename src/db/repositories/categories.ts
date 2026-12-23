@@ -78,7 +78,9 @@ function assertNameAvailable(
 }
 
 // A category can become type T only if every transaction (soft-deleted ones
-// included) is compatible with T and, for `credit`, no budget uses it.
+// included) is compatible with T and, for `credit`, no budget uses it. A
+// linked refund is stored as a credit but belongs with its original debit
+// (Section 7.2), so it counts as a debit here.
 function assertTypeChangeKeepsReferences(
   tx: Transaction,
   id: string,
@@ -87,10 +89,11 @@ function assertTypeChangeKeepsReferences(
   if (newType === 'both') {
     return;
   }
+  const effectiveType = sql`case when ${transactions.linkedTransactionId} is null then ${transactions.type} else 'debit' end`;
   const incompatibleTransaction = tx
     .select({ id: transactions.id })
     .from(transactions)
-    .where(and(eq(transactions.categoryId, id), ne(transactions.type, newType)))
+    .where(and(eq(transactions.categoryId, id), ne(effectiveType, newType)))
     .get();
   const budget =
     newType === 'credit'
