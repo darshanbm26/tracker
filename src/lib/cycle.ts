@@ -214,6 +214,113 @@ export function isInCycle(timestamp: number, cycle: Cycle): boolean {
   return timestamp >= cycle.start && timestamp < cycle.end;
 }
 
+// ---------------------------------------------------------------------------
+// Changing the start day (T4.1). The repository saves exactly the rule that
+// planStartDayChange returns, and the preview is built from the same plan,
+// so a preview always shows the rule that will win.
+// ---------------------------------------------------------------------------
+
+// The configured start day: the latest rule in effect (by effectiveFrom,
+// then createdAt, then id). Normally this is also the rule in effect now; it
+// differs only if the clock was set back after a change.
+export function configuredStartDay(rules: readonly CycleRule[]): number {
+  const effective = effectiveRules(rules);
+  return effective[effective.length - 1].startDay;
+}
+
+export type NewCycleRule = Omit<CycleRule, 'id'>;
+
+export type StartDayPlan =
+  // The day is already configured: nothing is written.
+  | { kind: 'unchanged' }
+  // Today starts before the latest rule's effectiveFrom (the clock is
+  // behind): a new rule would be hidden by that later rule, so none is made.
+  | { kind: 'clock_behind' }
+  | { kind: 'change'; rule: NewCycleRule };
+
+// The rule a change to `startDay` at `now` would add (Section 8.2): in effect
+// from the start of today. Its createdAt is `now`, or one millisecond after
+// the newest rule sharing that effectiveFrom if the clock has moved back, so
+// the new rule always wins the same-day ordering.
+export function planStartDayChange(
+  rules: readonly CycleRule[],
+  startDay: number,
+  now: number,
+): StartDayPlan {
+  if (!Number.isInteger(startDay) || startDay < 1 || startDay > 31) {
+    throw new RangeError('cycle start day must be 1–31');
+  }
+  const time = requireTimestamp(now, 'now');
+  if (time < 0) {
+    throw new RangeError('now must not be negative');
+  }
+  const effective = effectiveRules(rules);
+  const latest = effective[effective.length - 1];
+  if (latest.startDay === startDay) {
+    return { kind: 'unchanged' };
+  }
+  const effectiveFrom = startOfLocalDay(time);
+  if (effectiveFrom < latest.effectiveFrom) {
+    return { kind: 'clock_behind' };
+  }
+  const sameDay = rules
+    .filter((rule) => rule.effectiveFrom === effectiveFrom)
+    .map((rule) => rule.createdAt + 1);
+  const createdAt = Math.max(time, ...sameDay);
+  if (createdAt > MAX_TIMESTAMP) {
+    throw new RangeError('createdAt is out of range');
+  }
+  return { kind: 'change', rule: { startDay, effectiveFrom, createdAt } };
+}
+
+export type StartDayPreview =
+  | { kind: 'unchanged'; current: Cycle; next: Cycle }
+  | { kind: 'clock_behind'; current: Cycle }
+  | {
+      kind: 'change';
+      effectiveFrom: number;
+      // Today's cycle under the current history.
+      current: Cycle;
+      // When the new rule starts a cycle today, the part of the current
+      // cycle before today becomes a completed cycle of its own.
+      splitOff: Cycle | null;
+      // Today's cycle under the new history: the transition cycle.
+      transition: Cycle;
+      // The first cycle after it, a regular cycle of the new rule.
+      next: Cycle;
+    };
+
+// The effect of changing to `startDay` at `now`, computed only with getCycle.
+export function previewStartDayChange(
+  rules: readonly CycleRule[],
+  startDay: number,
+  now: number,
+): StartDayPreview {
+  const plan = planStartDayChange(rules, startDay, now);
+  const current = getCycle(now, rules);
+  if (plan.kind === 'unchanged') {
+    return { kind: 'unchanged', current, next: getCycle(current.end, rules) };
+  }
+  if (plan.kind === 'clock_behind') {
+    return { kind: 'clock_behind', current };
+  }
+  // The id is never compared: the planned createdAt is already the newest
+  // for its effectiveFrom.
+  const proposed = [...rules, { id: 'proposed', ...plan.rule }];
+  const transition = getCycle(now, proposed);
+  return {
+    kind: 'change',
+    effectiveFrom: plan.rule.effectiveFrom,
+    current,
+    splitOff:
+      transition.start > current.start
+        ? getCycle(transition.start - 1, proposed)
+        : null,
+    transition,
+    next: getCycle(transition.end, proposed),
+  };
+}
+
 // "10 Nov – 9 Dec": the first and the last included local dates, with fixed
 // English month abbreviations and an en dash.
 export function formatCycleLabel(cycle: Cycle): string {

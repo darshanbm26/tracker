@@ -3,6 +3,7 @@
 
 import { and, asc, eq, isNull } from 'drizzle-orm';
 
+import { planStartDayChange } from '../../lib/cycle';
 import { appSettings, cycleSettings } from '../schema';
 import {
   database,
@@ -13,6 +14,7 @@ import {
   requireOneOf,
   requireTimestamp,
   softDeleteById,
+  type Transaction,
 } from './shared';
 
 // ---------------------------------------------------------------------------
@@ -25,7 +27,8 @@ import {
 // exist for the Section 13 repository API but are guarded: for a live row
 // they throw `protected` and change nothing (owner-approved exception, T1.2).
 // Computing "start of today" and resolving the rule for a date belong to
-// src/lib/cycle.ts (T1.3); the cycle-change workflow is T4.1.
+// src/lib/cycle.ts (T1.3); the cycle-change workflow is saveCycleStartDay
+// below (T4.1).
 // ---------------------------------------------------------------------------
 
 export type CycleSetting = typeof cycleSettings.$inferSelect;
@@ -255,4 +258,99 @@ export function listAppSettings(): AppSetting[] {
     .where(isNull(appSettings.deletedAt))
     .orderBy(asc(appSettings.key))
     .all();
+}
+
+// ---------------------------------------------------------------------------
+// Onboarding and cycle start-day changes (T4.1, Sections 7.6, 8.2 and 9).
+// ---------------------------------------------------------------------------
+
+function liveCycleRules(tx: Transaction): CycleSetting[] {
+  return tx
+    .select()
+    .from(cycleSettings)
+    .where(isNull(cycleSettings.deletedAt))
+    .all();
+}
+
+// Sets a setting inside `tx`: creates it, or updates the live row when its
+// value differs. Never creates a second live row.
+function writeSetting<K extends AppSettingKey>(
+  tx: Transaction,
+  key: K,
+  value: AppSettingValues[K],
+): void {
+  const validKey = validateSetting(key, value);
+  const existing = tx
+    .select({ id: appSettings.id, value: appSettings.value })
+    .from(appSettings)
+    .where(and(eq(appSettings.key, validKey), isNull(appSettings.deletedAt)))
+    .get();
+  const now = Date.now();
+  if (existing === undefined) {
+    tx.insert(appSettings)
+      .values({
+        id: newId(),
+        key: validKey,
+        value,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      })
+      .run();
+  } else if (existing.value !== value) {
+    tx.update(appSettings)
+      .set({ value, updatedAt: now })
+      .where(eq(appSettings.id, existing.id))
+      .run();
+  }
+}
+
+// Skipping onboarding: marks it done and changes nothing else.
+export function completeOnboarding(): void {
+  inTransaction((tx) => writeSetting(tx, 'onboarding_done', '1'));
+}
+
+export type CycleStartDayResult = { changed: boolean };
+
+// Changes the cycle start day at `now`, in one immediate transaction. The
+// new rule is exactly the one src/lib/cycle.ts plans from the live history
+// (in effect from the start of today, and newer than any rule of the same
+// day), so the preview built from the same plan matches what is saved.
+// - The configured day again: no rule is written.
+// - Today earlier than the latest rule's day (the clock is behind):
+//   `invalid_input` on `effectiveFrom`, and nothing is written.
+// - With `completeOnboarding`, `onboarding_done` is set to '1' in the same
+//   transaction, so either both writes happen or neither does.
+// History stays append-only: existing rows are never changed.
+export function saveCycleStartDay(
+  startDay: number,
+  now: number,
+  options: { completeOnboarding?: boolean } = {},
+): CycleStartDayResult {
+  const day = requireInteger(startDay, 'startDay', 1, 31);
+  const time = requireTimestamp(now, 'now');
+  return inTransaction((tx) => {
+    const plan = planStartDayChange(liveCycleRules(tx), day, time);
+    if (plan.kind === 'clock_behind') {
+      throw new RepositoryError(
+        'invalid_input',
+        'effectiveFrom is before the latest cycle rule',
+        'effectiveFrom',
+      );
+    }
+    if (plan.kind === 'change') {
+      tx.insert(cycleSettings)
+        .values({
+          id: newId(),
+          ...plan.rule,
+          updatedAt: plan.rule.createdAt,
+          deletedAt: null,
+        })
+        .run();
+    }
+    if (options.completeOnboarding === true) {
+      writeSetting(tx, 'onboarding_done', '1');
+    }
+    return { changed: plan.kind === 'change' };
+  });
 }

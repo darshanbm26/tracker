@@ -8,9 +8,108 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T4.1 — Onboarding + cycle setting
+
+- **Status:** Implemented and verified, with one known visual defect (below) that the owner approved deferring to T4.2. The Section 13 acceptance criterion ("changing the day affects only current and future cycles; past cycle totals are unchanged") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's functional Android verification below. **Pending:** the Git commit, push, pull request and merge.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t4-1-onboarding-cycle-settings` (from `2369ea8`)
+- **Files created:** `app/cycle.tsx`, `src/components/Onboarding.tsx`, `src/components/CycleDayPicker.tsx`, `src/components/CyclePreview.tsx`, `src/hooks/useOnboarding.ts`, `src/hooks/useCycleSettings.ts`, `__tests__/cycleChange.test.ts`
+- **Files modified:** `src/lib/cycle.ts` (three new exports; existing functions unchanged), `src/db/repositories/settings.ts` (two new operations), `app/_layout.tsx` (the onboarding gate), `app/(tabs)/settings.tsx` (the Salary cycle row), `README.md` (status line only), `CHANGELOG.md` (this entry; T3.2 commit and merge details)
+- **Files deleted:** none. No dependency, schema, migration, seed or settings-key changes: `package.json`, `package-lock.json`, `app.json`, `src/db/schema.ts`, `drizzle/`, `src/db/seed.ts`, the transaction and category code, `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged.
+- **Changes:**
+  - **Onboarding (first launch):** shown once the database is ready, while `onboarding_done` isn't `'1'`. It explains the salary cycle in plain words, offers a 1–31 day grid (preselected with the configured day: 1 on a fresh install) and shows a live preview.
+    - **Continue** saves the day and marks onboarding done in one transaction. Choosing the configured day writes no cycle rule and still completes onboarding.
+    - **Skip** writes only `onboarding_done = '1'`.
+    - A failed save keeps onboarding open with "Couldn’t save. Nothing was changed." A failed Skip says so too.
+    - An existing installation with data but no `onboarding_done` sees onboarding once. Nothing is reset, reseeded or rewritten.
+  - **Salary cycle screen (`app/cycle.tsx`, Settings → Salary cycle):** shows the configured day ("Starts on day N") and, separately, today's actual cycle. It has the day grid, the preview, Save (disabled until a different day is chosen) with a confirmation, and Cancel. The Settings row shows the configured day and refreshes when you return.
+  - **Preview (`CyclePreview`):** built only from `src/lib/cycle.ts`. It shows:
+    - the current cycle and how it changes, or that it stays the same;
+    - when the new day starts a cycle today, that the part before today "becomes a completed cycle" and the new cycle that starts today;
+    - the first regular cycle of the new day, apart from the transition cycle;
+    - "Past cycles and their totals don’t change.";
+    - for days 29–31, how shorter months are handled.
+  - **`src/lib/cycle.ts`:** `configuredStartDay(rules)`, `planStartDayChange(rules, day, now)` and `previewStartDayChange(rules, day, now)`. `getCycle` and the other existing functions are unchanged.
+  - **`src/db/repositories/settings.ts`:** `saveCycleStartDay(day, now, { completeOnboarding })` and `completeOnboarding()`, each in one immediate transaction. The existing exported operations behave as before.
+- **Decisions (owner-approved, Stage 2):**
+  - **D1 (startup gate):** the root layout renders `OnboardingGate` after the database gate and wraps the existing Stack, so no tab or modal shows before onboarding is done. There is no onboarding route; Android back during onboarding leaves the app without saving. A comment marks where the T7.1 lock gate goes (before onboarding).
+  - **D2:** onboarding shows once on an existing installation without `onboarding_done`.
+  - **D3 (app lock deferred to T7.1):** Section 9 describes two onboarding steps. Only the cycle step is built. The optional app-lock step is deliberately left to T7.1, where the lock itself is built, so no security toggle without real protection is shown and `app_lock_enabled` is never written.
+  - **D4:** onboarding and Settings both save a rule in effect from `startOfLocalDay(now)`. The seeded rule is never rewritten and nothing applies retroactively.
+  - **D5 (clock safeguards):**
+    - a change dated before the latest live rule's day (the clock is behind) is refused, and nothing is written;
+    - a new rule's `createdAt` is `now`, or one millisecond after the newest rule of the same day if the clock moved back, so the newest change always wins the T1.3 ordering;
+    - timestamps are checked against the safe-integer and `Date` ranges.
+  - **D6 (stale previews):** saving re-reads the rules and the clock and rebuilds the preview. If it differs from the one confirmed (midnight passed, or the history changed), nothing is saved, the preview is refreshed and the user confirms again.
+  - **D7:** the configured day writes no rule; in Settings, Save stays disabled for it.
+  - **D8:** a separate Salary cycle screen with a confirmation.
+  - **D9:** a shared, wrapping 1–31 grid. Each cell is at least 44 dp and grows with the font size; cells use the radio role with a checked state and are labelled "Day N" (", current" for the configured day).
+  - **D10 (read failure):** a failed `onboarding_done` read is never treated as done. The screen offers Try again, or "Continue without setup" for the current runtime only. Continuing writes nothing, so the normal check runs again on the next cold launch. It sits behind the database gate.
+  - **D11:** the preview helper lives in `src/lib/cycle.ts` and uses only `getCycle`.
+- **Persistence safeguards:**
+  - The new rule and `onboarding_done` are written in one immediate transaction; if either fails, both roll back.
+  - The repository plans the rule from the live history inside that transaction, with the same function as the preview.
+  - Setting `onboarding_done` updates the live row (or creates it) and never creates a second live row; repeating it changes nothing.
+  - Cycle history stays append-only: no existing row is changed or deleted. No transaction row is changed.
+  - A ref-based guard refuses a save while another is running. A repeated submit of a confirmed preview after a successful save is `stale` and writes nothing.
+- **Verification (2026-12-24 IST, this machine; Node and Jest, not Android):**
+  - **`npm test` (with coverage):** 9/9 suites; 427 passed, 13 skipped (time-zone-specific tests), 0 failed, 440 total.
+    - New suite: `cycleChange` 47 passed. Unchanged suites: `cycle` 99 plus 5 skipped, `dates` 21 plus 5 skipped, `transactionList` 16 plus 3 skipped, `transactionForm` 48, `budget` 47, `money` 98, `lending` 28, `categories` 23.
+    - Coverage: `src/lib/cycle.ts` 100% of lines, branches and functions.
+    - `cycleChange` covers:
+      - plans: unchanged, new, same-day, a backwards clock, clock behind, `createdAt` overflow, invalid input;
+      - previews for day 1 (default), 5, 10, 24, 25, 29 and 31; leap and non-leap February; the year end; the split-off case; a cycle that stays the same;
+      - multiple same-day changes; a preview before and after midnight;
+      - for every preview, agreement with the history actually saved, whatever the saved id.
+  - **Acceptance (Jest):** fictional entries from September 2026 to February 2027, including a refund in its expense's cycle and one in a later past cycle. Changes tested: day 1 → 10 mid-cycle, day 1 → 24 on the new start day, and day 1 → 31 on an old start day.
+    - Completed cycles keep identical boundaries, membership, credit totals, net debit totals and category spending (`summarizeSpending`, unchanged).
+    - Refunds still reduce their own category.
+    - Today's cycle contains today, and the following cycles start on the new day (clamped in short months).
+    - No transaction changes.
+  - **Time zones:** the `cycleChange`, `cycle` and `dates` suites passed in UTC (167 passed, 10 skipped), Asia/Kolkata (169, 8) and America/New_York (169, 8).
+  - **Hook and repository tests** (temporary harness in the scratchpad, not committed): the real `useOnboarding` and `useCycleSettings` hooks and the real settings repository under real React 19.3 through a minimal `react-reconciler` host, against disposable SQLite files.
+    - Stand-ins: expo-sqlite (node:sqlite, with failure and race injection) and expo-crypto. This is not Android, not the native SQLite module and not the real `tracker.db`.
+    - **Result:** 68/68 assertions (7 read failure, 58 onboarding and settings, 3 reopen), plus 13 seeding assertions, in UTC, Asia/Kolkata and America/New_York. Covered:
+      - an existing install with fictional data shows onboarding; default day 1;
+      - Skip: failure (nothing written), success (one row), repeated completion (row unchanged);
+      - Continue: injected failure of either write rolls back both; the saved rule's exact fields; the seeded rule unchanged;
+      - a re-entrant save refused, and a repeated submit `stale` with no duplicate rule;
+      - the configured day writes no rule and still completes onboarding;
+      - same-day changes; a clock set back 2 hours (the new rule still wins, as previewed); a clock behind the latest rule (refused by the hook and the repository);
+      - history changed after a preview, and midnight between preview and save (both `stale`, nothing saved, then saved after confirming again);
+      - invalid days and timestamps; existing operations unchanged;
+      - append-only history with unique UUIDs; no transaction or category row changed; `app_lock_enabled` never written;
+      - completed cycles keep their boundaries and `summarizeSpending` totals, including a refund, after several changes;
+      - the read failure, Retry and "Continue without setup" (nothing written; still open for the rest of the runtime);
+      - persistence after reopening in a new process;
+      - no console output.
+  - **Regression:** the T2.1 repository harness 277/277, the T3.1 Quick Add harness 51/51 and the T3.2 harness 116/116, all rebuilt from the current code.
+  - **Other checks:**
+    - `npm run lint` and `npm run typecheck`: exit 0. `npm run format:check`: all formatted.
+    - `npx expo-doctor`: 20/20. `npx expo install --check`: "Dependencies are up to date".
+    - `npx expo export --platform android` (outside the repository): exit 0. The bundle contains the onboarding and Salary cycle text and no test modules.
+  - **npm audit (no fixes applied):** full 28 (4 high, 24 moderate); production 3 (moderate: `minimatch` GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4, through `@expo/fingerprint` and `expo`). The high findings are the development-only `parse5` (GHSA-wp8c-jm64-5g84) chain through `jsdom`, `@types/jsdom` and `jest-environment-jsdom`, accepted temporarily by the owner.
+    - One run reported 29 (5 high), also listing `jest-expo` as high. Two later runs on the same unchanged lockfile reported 28 again, so the difference came from the advisory database, not from this task.
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** all 25 manual checklist items were checked, and all functional behaviour was confirmed working by the owner: onboarding, Salary cycle navigation, day selection, saving and persistence.
+  - **One visual exception:** on the Settings screen, the "Salary cycle" title is partially clipped above its "Starts on day N" subtitle. The layout cause has not been investigated. It is **not fixed** in T4.1.
+  - This is the owner's report of the manual checklist. The owner's own data in the real database is not recorded here: no amounts, dates, notes or counts.
+- **Architecture compliance:** screens → hooks → repositories; cycle maths only in `src/lib/cycle.ts`; append-only cycle history and soft deletes only; no schema change; Expo Go compatible; no new dependency.
+- **Known issues and follow-ups:**
+  - **App-lock onboarding step:** deferred to T7.1 (D3). Users who finish onboarding now won't see a lock step; T7.1 adds the lock in Settings and decides whether to prompt them.
+  - **First cycle on a fresh install:** a day other than 1 makes this month a transition cycle (for example 1 Dec – 9 Jan), as Section 8.2 requires. The preview shows it.
+  - **Skipping is permanent:** onboarding doesn't return after Skip; the day can still be changed in Settings.
+  - **Same-day changes:** a later change on the same day replaces an earlier one completely (T1.3 ordering), including a cycle the earlier change had split off that day.
+  - **Clock behind:** while the phone's date is earlier than the last change's day, the day can't be changed (the screen says why). After the clock moved back within a day, a saved rule's `createdAt` can be slightly later than the real time.
+  - **Previews use the clock from when the screen loaded or refreshed:** a change of day is caught at save time (D6).
+  - **Labels have no year** (Section 8.2 format), which can be ambiguous for a transition cycle that crosses the year end.
+  - **Home:** cycle totals on Home are T4.2.
+  - **Duplicated helpers:** `CycleButton` is shared by the two cycle screens; the button helpers in other screens remain duplicated.
+  - **Settings title clipping (open):** the "Salary cycle" title in the Settings row is partially clipped above its subtitle. The behaviour is unaffected. The owner approved merging T4.1 with this defect and deferring a narrow UI correction to T4.2.
+  - **Device checks:** the grid, font scaling and dark mode were covered only by the owner's manual Android checklist, not by automated tests.
+
 ### T3.2 — List, search, filter, edit, delete with undo, refunds
 
-- **Status:** Implemented and verified. All three Section 13 acceptance criteria ("filters combine correctly; delete-undo restores the row; a refund reduces that category's net spend") are met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. **Pending:** the Git commit, push, pull request and merge.
+- **Status:** Completed. All three Section 13 acceptance criteria ("filters combine correctly; delete-undo restores the row; a refund reduces that category's net spend") are met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below.
 - **Date:** 2026-12-23
 - **Branch:** `feature/t3-2-transaction-management` (from `f59e2ae`)
 - **Files created:** `app/transaction/[id].tsx`, `src/components/TransactionForm.tsx`, `src/components/TxRow.tsx`, `src/components/TransactionFilters.tsx`, `src/components/UndoSnackbar.tsx`, `src/hooks/useTransactions.ts`, `src/hooks/useDeleteUndo.ts`, `src/hooks/useTransactionEditor.ts`, `src/lib/transactionList.ts`, `__tests__/transactionList.test.ts`
@@ -104,6 +203,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - **Linked refunds** can be created only from the Edit screen. No swipe to delete.
   - **Duplicated helpers:** small button helpers remain duplicated across screens.
   - **Device checks:** the keyboard and largest-font behaviour were covered only by the owner's manual Android checklist, not by automated tests.
+- **Commit:** `28663ac` — `feat: add transaction list, filters, editing, undo and refunds` (2026-12-23; 10 files created, 8 modified, 0 deleted; 3,839 insertions, 532 deletions)
+- **Merge:** pull request #9, merge commit `2369ea8` (2026-12-24 00:35 IST), merged into `main`. Verified with read-only Git commands: `2369ea8` has parents `f59e2ae` and `28663ac`, its tree is identical to `28663ac`, and it is on `origin/main`.
 
 ### T3.1 — Quick add
 
