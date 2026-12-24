@@ -8,9 +8,156 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T8.2 — Encrypted backup + restore
+
+- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android), and tested by the owner in Expo Go on their Android phone (below). The owner's testing found an Android restore blocker, which was corrected and then retested successfully from Downloads and Google Drive. T8.1-F1 is verified as fixed. **Pending:** the owner's final smoke test and review, and the Git commit, push, pull request and merge, by the owner. Section 13's M8 acceptance line ("Backup → wipe → restore reproduces identical data") is demonstrated by the Node harness on a disposable database; a destructive wipe-and-restore on Android hasn't been reported, so it isn't claimed here.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t8-2-backup-restore` (from `806c190`)
+- **Files created:** `src/lib/backup.ts`, `src/lib/backupCrypto.ts`, `src/lib/backupRead.ts`, `src/db/repositories/backup.ts`, `src/hooks/useBackup.ts`, `src/hooks/useRestore.ts`, `app/backup.tsx`, `app/restore.tsx`, `__tests__/backup.test.ts`, `__tests__/backupCrypto.test.ts`, `__tests__/backupRead.test.ts` (the two `backupRead` files were added, with the owner's approval, by the Android restore correction below)
+- **Files modified:**
+  - `app/(tabs)/settings.tsx`: Backup now and Restore rows after Export, showing "Last backup file created: …" or "No backup file created yet". The root `View` became a `ScrollView`, so every row stays reachable with large fonts now that the list is longer.
+  - `src/db/repositories/settings.ts`: `saveLastBackupAt` added; existing functions unchanged.
+  - `src/lib/csv.ts`, `__tests__/csv.test.ts`, `__tests__/export.test.ts`: the T8.1-F1 correction (owner decision D12).
+  - `package.json` and `package-lock.json`: three dependencies, plus the Jest `transformIgnorePatterns` entry for `@noble`.
+  - `CHANGELOG.md`: this entry, plus the T8.1 commit and merge details.
+  - `README.md`: the status line only.
+- **Files deleted:** none.
+- **Unchanged:** `app.json` (byte-identical, checksum `68df1cc2…bcf3077`); `app/_layout.tsx`; the app lock; the schema, migrations and seed; the other repositories; XLSX; the export screen; `docs/ARCHITECTURE.md`; `CLAUDE.md`.
+- **Dependencies** (exact versions; no force, overrides, legacy peer resolution or audit fixes):
+  - **`@noble/ciphers` 2.5.0** (AES-256-GCM) and **`@noble/hashes` 2.5.1** (scrypt), MIT, pure JavaScript, no dependencies. Needed because Expo Go has no native AES-GCM or memory-hard key derivation; ARCHITECTURE Section 5 specifies pure-JS AES-GCM with a passphrase-derived key. Their tarballs were inspected in Stage 1.
+  - **`expo-document-picker` ~58.0.5** (`npx expo install`; bundled in Expo Go for SDK 58), needed to choose the backup file. The installer didn't change `app.json`.
+  - **Jest:** `transformIgnorePatterns` gained `@noble` (the packages are ES modules); the rest of the preset's pattern is unchanged.
+  - `package-lock.json`: exactly these three packages added; nothing removed or changed.
+- **Owner decisions applied (Stage 2):** D1 (atomic physical replacement only inside the restore transaction; the one exception to soft deletes), D2 (one cross-table repository), D3 (dependencies above), D4 (file naming and folders), D5 (cryptography), D6 (passphrases), D7 (16 MiB limit, no plaintext files), D8 and D8a (validation), D9 (`last_backup_at` meaning and wording), D10 (device settings), D11 (no extra biometric prompt; checks before the destructive step), D12 (T8.1-F1), D13 (testing on Android without risking the owner's data).
+- **Cryptography (D5), `src/lib/backupCrypto.ts`:**
+  - **File:** `TRKBAK` magic, envelope version 1 (2 bytes), KDF id 1 (scrypt), log2 N, r, p, a 16-byte salt and a 12-byte nonce (a 40-byte header), then AES-256-GCM ciphertext and its 16-byte tag. The whole header is the associated data, so changing any header byte fails the tag check. Salt and nonce come from `expo-crypto`'s `getRandomBytesAsync` for every backup.
+  - **Key:** scrypt (passphrase as UTF-8, salt), N = 2^16, r = 8, p = 1, 32 bytes, with the library's `maxmem` set to exactly 128·r·(N+p+1) bytes (about 64 MiB).
+  - **Provisional parameters:** N = 2^16 is below the stronger N = 2^17 target. Node V8 timings on this machine: 2^14 89 ms, 2^15 157 ms, 2^16 305 ms, 2^17 597 ms. Hermes has no JIT and wasn't measured, and 2^17 needs 128 MiB, which risks low-memory phones. N wasn't lowered to 2^15. The owner should time a backup on their phone. **Files made with this provisional set must not be relied on if the set changes before release.**
+  - **Only this one parameter set is accepted:** a file naming another version, KDF or parameters is refused before any key derivation, so a hostile file can't request more memory or time.
+  - **One derivation at a time** across the app (a module queue). Progress is reported. Cancelling really stops the derivation: noble's `scryptAsync` aborts when `onProgress` throws, and clears its buffers. It gives control back to the event loop (`setTimeout`) after every 10 ms of work, so the UI and AppState events keep running.
+  - A wrong passphrase and a damaged file both fail the tag check and can't be told apart: "Wrong passphrase, or the file is damaged."
+  - The derived key, the passphrase bytes and the intermediate copies are zeroed after use.
+- **Passphrases (D6):** 12–1,024 code points for a new backup, no trimming or normalization, malformed text (unpaired surrogates) refused. A confirmation field; a hidden field with a show toggle, no autofill or autocorrect; a warning that a forgotten passphrase can't be recovered and that a long, unique one should be used. Passphrases are never stored or logged and are cleared from screen state after a backup or restore step, on failure and when the app leaves the foreground. **Limit:** JavaScript strings can't be wiped, so a passphrase may stay in memory until garbage collection.
+- **Payload, `src/lib/backup.ts`:** canonical JSON: `format` `tracker-backup`, `formatVersion` 1, `schema` `0000_init` (the latest migration), `createdAt`, and all seven tables with every row (soft-deleted, archived and inactive included) under their SQL column names, in a fixed column order. The snapshot is read in one transaction, ordered by creation time then id.
+- **Validation (D8, D8a), before anything is changed:**
+  - **Text:** strict UTF-8, then the payload must equal its own canonical serialization. That rejects duplicate keys, extra or missing fields, unusual number spellings, escapes and whitespace.
+  - **Format:** the exact format, version and schema, and the exact table names and columns.
+  - **Every row:** UUID v4 ids, unique per table; safe non-negative integer timestamps; allowed values; positive safe-integer amounts, with no ₹1 crore cap (older rows may predate it); text lengths in code points, as in the repositories; colours from the palette; the database's own checks (a link only on a credit, never to itself).
+  - **References** on every row, deleted ones included.
+  - **Live rows:** live categories of a compatible type; refunds of a live, ordinary debit in the same category, whose total doesn't exceed the original; unique live category names per type with ASCII-only case folding, like SQLite `lower()`; one active budget per category, never on a credit category; one live row per setting key, with valid values (`last_transaction_type` included).
+  - **The whole backup:** categories and cycle history both present (seed consistency), and a live cycle rule from time 0. Link cycles are refused.
+  - **Safe totals** for every sum the app computes: live transactions, live lending, and each live budget against the transaction total.
+  - Not checked, on purpose: the one-day future limit, and midnight or ordering rules that depend on the clock or the time zone. Nothing is repaired or dropped.
+- **Atomic replacement (D1), `replaceAllData`:**
+  - One synchronous `BEGIN IMMEDIATE` transaction with foreign keys on and no async or cryptographic work inside.
+  - It deletes children before parents (refunds before originals), then inserts the backup's rows with their original ids, timestamps and columns in parameterized 50-row chunks: parents before children, originals before refunds.
+  - Before committing, `PRAGMA foreign_key_check` must be empty and every table's row count must match; any error rolls back everything.
+  - The schema, `__drizzle_migrations` and the database file are never touched. Nothing is merged or reseeded.
+- **Device settings (D10):** all `app_settings` rows are backed up and validated. On restore, this phone's `app_lock_enabled`, `onboarding_done` and `last_backup_at` rows are kept exactly (ids and timestamps), and the backup's rows for those keys are skipped. `theme`, `currency` and `last_transaction_type` come from the backup. If a backup setting's id equals a kept row's id, the restore is refused; ids are never regenerated. The confirmation says so before anything changes.
+- **Backup flow (D4, D7, D9):**
+  - One snapshot is checked with the same validation a restore uses, encrypted, size-limited (16 MiB including the envelope), and written only as encrypted bytes to `cache/tracker-backups/<random UUID>/tracker-backup-YYYYMMDD.trkbak` (local date), so same-day backups never overwrite each other. Then it's shared with `expo-sharing` (`application/octet-stream`).
+  - `last_backup_at` is written only after the file exists and its size matches. Settings says "Last backup file created". A failure to record it is reported separately, and the file is still shared.
+  - After the share sheet closes, the screen says the file was created but Tracker can't confirm it was saved anywhere. A share sheet that fails to open says it wasn't saved elsewhere.
+  - Leaving the foreground or the screen before sharing stops the run, ends the derivation and removes any file.
+  - Cleanup is age-based (24 hours) and best effort; it removes only Tracker's own UUID folders that hold only backup files.
+- **Restore flow (D7, D11):**
+  - **Choosing:** the picker (any type, one file, `copyToCacheDirectory: false`). The original `content://` file is opened read-only (`File.open(FileMode.ReadOnly)`) and read with a hard 16 MiB bound (`src/lib/backupRead.ts`, below). No copy is made, and nothing in the restore flow can write, move or delete the chosen file. The provider's size metadata isn't trusted either way.
+  - **Before the passphrase:** the envelope is checked. A wrong passphrase stays on the passphrase step.
+  - **Before replacing:** validation, then a confirmation with the backup's date, live counts (backup and now), the kept-settings note, the warning "Restoring replaces all Tracker data on this phone with this backup…", and the advice to back up first.
+  - **Replace data** runs once, only from the confirmation, while the screen is mounted, the app is in the foreground and the run is current.
+  - **Leaving the foreground** after the file was chosen discards everything prepared; the picker's own backgrounding is allowed. Leaving the screen or a relock unmounts it.
+  - **No extra biometric prompt.** The lock session check (D11) rests on an invariant: the gate shows the screen only while unlocked, and anything prepared is discarded on leaving the foreground. `useAppLock` exposes no session id, and T7.1 wasn't changed.
+  - **After a restore:** the pending delete-undo is ended. Go to Home dismisses the navigation stack and opens Home, and every tab reloads on focus.
+- **Android restore correction (after the owner's first Android test):**
+  - **Observed (owner, Expo Go, Android):** backup, encryption, the share sheet, saving to Google Drive and downloading the file worked. Choosing the `.trkbak`, from local storage or through the Google Drive provider, showed "Couldn't read that file." at once, before the passphrase step. Restarting Expo Go and clearing the Metro cache didn't help. Database start-up, migrations, foreign keys and existing data were normal.
+  - **Diagnostics:** temporary development-only diagnostics were added (sanitized stage names, sizes and error codes; no paths, URIs, contents or secrets). Metro received only the first `[restore-debug]` line (picker started), although every failure path logged before showing the message. So log lines after the picker returned didn't reach Metro; why isn't established.
+  - **Suspected cause (not proven):** with `copyToCacheDirectory: true`, `expo-document-picker` copies the file into the host app's raw cache folder (`reactContext.cacheDir`). `expo-file-system` checks access against `appContext` directories and a `FilePermissionService` that Expo Go replaces with scoped versions, so `File.bytes()` likely refused the copy. Expo Go's own replacement classes aren't in `node_modules`, so this couldn't be confirmed from source; the correction was chosen so it doesn't depend on that answer.
+  - **Correction (owner-approved), `src/lib/backupRead.ts`:**
+    - The picker returns the provider's own `content://` URI (no copy). For other apps' providers, `expo-file-system` allows read access without Expo Go's path rules, and Android grants Tracker temporary read access to the chosen file.
+    - **Bounded read:** `readBytes(size)` through a read-only file handle. The bound comes from the opened descriptor's own size, not the provider's metadata, and native code allocates at most the smaller of the requested length and the size.
+    - **Completeness checks:** the descriptor must be seekable and start at position 0, and its size must be at most 16 MiB. The read must return exactly `size` bytes with the position moved by all of them (a short read is zero-padded natively but doesn't move it). One more read must return nothing (the file didn't grow). The handle is always closed.
+    - **Failures:** every native failure becomes "Couldn't read that file." or "That file is larger than the 16 MB backup limit." The screen never stays in its choosing state.
+    - **Cancellation:** a result arriving after the screen left, or after a relock, is discarded and its bytes cleared.
+    - **No unbounded fallback (owner decision).** Every installed read path that works without a seekable descriptor reads the whole stream with no limit. The legacy bounded read only accepts `com.android.externalstorage` URIs, not Downloads or Drive. So a provider that offers only a stream (no position) is refused with: "Tracker can't read this file directly from where it's stored. Download it to your phone first, then choose it from Downloads."
+    - The old picker-copy cleanup was removed. Copies left in Expo Go's cache by the attempts before the correction hold only encrypted bytes; Tracker can't remove them, and Android clears its cache over time.
+  - **Retest (owner, Expo Go, Android):** restore now works from local Downloads and through the Google Drive provider; the "Couldn't read that file" issue is resolved on the owner's tested device.
+  - **Diagnostics removed:** the on-screen panel, the `[restore-debug]` logs, the diagnostic state, helpers and reader callbacks, and their tests. Checked by search, and the exported Android bundle contains none of their strings.
+- **T8.1-F1 correction (D12):**
+  - CSV is now UTF-8 without a byte-order mark, and the header starts with the bytes `64 61 74 65` (`date`). Only `src/lib/csv.ts` and its two test files changed.
+  - Quoting, CRLF, the formula guard, amounts and Unicode are unchanged.
+  - Some desktop Excel versions may need an explicit UTF-8 import (Data → From Text/CSV) to show Kannada correctly without a BOM.
+  - **Verified by the owner on Android:** the CSV header correction and the Kannada and other Unicode text passed. T8.1-F1 is resolved.
+- **Verification (2026-12-24 IST, this machine; Node and Jest, not Android, not Hermes):**
+  - **`npm test` (final, after the restore correction and the diagnostics removal):** 20/20 suites; 920 passed, 15 skipped (time-zone-specific, as before), 0 failed, 935 total. Coverage (written to the scratchpad): `backupRead.ts` 100%; `backup.ts` 99.14% of statements, 97.11% of branches; `backupCrypto.ts` 96.81% of statements, 95.95% of branches; `csv.ts` 100%; all files 98.91% of statements.
+  - **New tests:**
+    - `backupCrypto.test.ts` (57):
+      - AES-256-GCM known answers (McGrew–Viega cases 13, 14, 16);
+      - interoperability with OpenSSL: the same scrypt key; a file made by Node's OpenSSL decrypted; byte-identical output for the same salt and nonce;
+      - round trip; fresh salt and nonce; wrong passphrase; exact passphrase bytes;
+      - tampering with the salt, nonce, ciphertext, tag or header, and truncation; envelope refusals (magic, versions, KDF, every parameter, size);
+      - cancellation before and during the derivation; the one-at-a-time queue; progress;
+      - strict UTF-8 (overlongs, surrogates, out-of-range and truncated forms); passphrase rules.
+    - `backup.test.ts` (128):
+      - canonical serialization; accepted archived, inactive, deleted, historical and above-cap states;
+      - every text, field, row, column and relationship rule rejected individually; overflowing totals;
+      - insert order and cycles; ASCII folding; file names; cleanup selection.
+    - `backupRead.test.ts` (18), with a fake handle that copies the native read rules:
+      - an exact read at and below the limit; a larger descriptor refused before reading; allocation never above the limit;
+      - a short (zero-padded) read; a file that grows; pipes with no position (size null or 0) refused without reading;
+      - metadata, open, read and post-read native errors turned into results; the handle always closed; cancellation before and during the read (bytes cleared).
+    - `csv.test.ts`: no BOM; exact header bytes; Kannada text and its UTF-8 bytes.
+  - **Mutation checks (Jest):** removing the derivation queue, the canonical check, the refund total, ASCII folding, duplicate ids, the initial cycle rule, the budget total check, the retention age or the zero-amount rule each failed 1–6 tests.
+  - **Mutation checks (reader):** removing the position check, the tail check, the handle closing or the pipe check each failed 1–7 `backupRead` tests. The pipe check survived at first (the fake pipe also reported no size); a test for a pipe reporting size 0 was added. Going back to `copyToCacheDirectory: true` failed 6 harness checks.
+  - **Time zones (before the restore correction, which has no date logic):** the five focused suites passed 310/310 each with `TZ` set to UTC, Asia/Kolkata and America/New_York.
+  - **Disposable-database harness (scratchpad, final run):** 155/155 across 9 scenarios, each a separate process.
+    - **What runs:** the real Backup, Restore and Settings screens, `useBackup`, `useRestore`, `AppLockGate`, `OnboardingGate`, the repositories, migrations, seed and real noble scrypt and AES-GCM, under real React 19.3.
+    - **Stand-ins:** expo-sqlite (node:sqlite, failure injection), expo-crypto, expo-router, React Native, expo-local-authentication, expo-screen-capture, expo-file-system, expo-sharing and expo-document-picker. Not Android, not the real picker, share sheet or storage. All data is fictional.
+    - **Wipe and restore:** a backup made on one disposable database, then restored into a fresh install with other data (a separate process). All six data tables are row-for-row identical (ids, timestamps, deleted rows); the backup's settings match and the device settings are kept exactly. Migration history is unchanged; foreign keys are on and `foreign_key_check` is empty; the seed is skipped on the next start. Home, Budgets and Lending hook values are identical (apart from the time they were read).
+    - **Rollback:** six injected failures (inserts, a delete, the foreign-key check, settings), including one after inserts started, each left every table exactly as before.
+    - **Reading the chosen file:** the picker stand-in returns a `content://` URI with no copy, and the file stand-in copies the native handle rules (seekable and pipe modes). The original stays byte-identical, and is never deleted, written or read without a limit. No copy is ever made, and every handle is closed. Picker size metadata is ignored either way (too large, missing). A real size over 16 MiB is refused before any read, and no read allocates more than 16 MiB. A non-seekable provider gets the download-first message. Open, read, short-read, grow-while-reading and post-read native errors are refused without leaving the screen in its choosing state. Leaving the screen during the read discards it, and a background during the read behaves like the picker's own.
+    - **Refused files:** CSV, truncated, other versions or parameters, a wrong passphrase then the right one, damage, invalid or non-canonical contents. Also the kept-setting id conflict.
+    - **Restore lifecycle:** the picker's backgrounding allowed; leaving the foreground at the passphrase step, during the derivation or at the confirmation discards everything; a stale press while in the background; unmounting during the derivation; a double press replaces once; relock (a fresh screen, nothing prepared, no extra prompt, the lock kept on).
+    - **After a restore:** the undo ended and unable to touch restored data; navigation dismissed, then Home.
+    - **Backup lifecycle:** passphrase rules; stopping on background or unmount (no folder ever created); sharing unavailable; create, write and short-write failures; a record failure; a share failure; same-day backups; cleanup.
+    - **Files and logs:** no plaintext in any file Tracker wrote; no passphrase, data or paths in the console output.
+    - **Mutation checks** (broken copies in the scratchpad only): removing `endUndo`, the foreground check on Replace, discarding at the confirmation, keeping device settings, the backup size check, recording the time before verifying, or committing per statement each failed 1–10 checks (run before the restore correction). Not stopping the backup on background survived at first, because the second foreground check still removed the file. A check that no folder is ever created was added, and it now fails 2.
+    - **Not shown by the harness:** the scrypt timing and memory on Hermes, the real Android picker and providers (checked by the owner instead, below), and the native share sheet.
+  - **Regression (before the restore correction, which changes only the restore screen, its hook and the new reader):** the T8.1 export harness passed 88/88. In the scratchpad only, its BOM and Settings-row expectations were updated for this task. The T7.1 gate harness passed 103/103, with the T8.2 stand-ins added to its scratchpad build because Settings now imports the backup hook. The T6.1 hook harness passed 62/62.
+  - **Static checks (final):** `npm run lint`, `npm run typecheck` and `npm run format:check` pass.
+  - **Expo:** `npx expo install --check`: dependencies up to date (before the correction; no dependency changed since). `npx expo-doctor` (final): 20/20 checks passed.
+  - **Android export (final):** `npx expo export --platform android` (into the scratchpad) succeeded; the Hermes bytecode bundle is 4.1 MB (3.8 MB before T8.2). It contains the download-first message and none of the diagnostic strings.
+  - **Dependency audit (before the correction; no dependency changed since):** 29 advisories before and after installing (24 moderate, 5 high, 0 critical), with no new and no resolved packages, and none for the noble packages or the picker. The existing advisories remain open.
+  - **Whitespace:** `git diff --check` and per-file no-index checks of the new files are clean.
+  - **Not done by Claude:** no native build, no device or Expo Go run, no timing on Hermes.
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** these are the owner's reported results, not tests Claude performed.
+  - **Backup:** creation, encryption, the share sheet, saving to Google Drive and downloading the file from Drive worked. WhatsApp shows the file type as "BIN", which is expected for `application/octet-stream`.
+  - **Restore:** after the correction above, it works from local Downloads and through the Google Drive provider.
+  - **T8.1-F1:** the CSV header correction and Kannada and other Unicode text passed.
+  - **Unaffected:** database start-up, migrations, foreign keys and existing data were normal.
+  - **Not reported, so not claimed:** a destructive wipe-and-restore on Android, timing of the key derivation, and an app-lock or background check during a restore.
+- **Known limitations:**
+  - **Provisional key-derivation cost** (above); Hermes timing and memory are unmeasured.
+  - **Memory:** at the 16 MiB maximum, several copies of the data exist briefly (the text, its bytes, the ciphertext and the canonical comparison).
+  - **Provider compatibility:** a provider that hands out only a stream (not a seekable file) can't be read with a bound, so it gets the download-first message instead. Downloads and the owner's Google Drive provider worked; others are untested.
+  - **A native read can't be interrupted;** its result is discarded if the screen has left.
+  - **Secrets in JavaScript memory** can't be wiped reliably.
+  - **Tracker can't confirm** a backup was saved anywhere, and can't delete a file once another app has it. The encrypted file is protected only by the passphrase.
+  - **Restore replaces everything** on this phone except the three device settings; it doesn't merge.
+  - **Cache cleanup is best effort** (24 hours, or when Android clears the cache).
+- **For T9.2:** `expo-document-picker` adds no permissions in Expo Go. Review its config plugin, and the picker with Drive providers, on the signed APK.
+- **Pending:**
+  - **The owner's final smoke test** of the cleaned build (no diagnostics panel).
+  - **Before release (T9.2):**
+    - Time a backup and a restore at N = 2^16 on the owner's phone and decide the final scrypt parameters (they stay N = 2^16, r = 8, p = 1 until then).
+    - Run a destructive wipe-and-restore on a separate Android profile or device.
+    - Test the picker, Downloads and Drive on the signed APK.
+  - Git commit, push, pull request and merge, by the owner.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 11 files created, 9 modified, 0 deleted, as listed above; nothing staged. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`), `CLAUDE.md` (`aba2f7bd…08d44ef`) and `app.json` (`68df1cc2…bcf3077`) checksums are unchanged. No `coverage/` folder in the repository. No Git operations were run during T8.2.
+- **Architecture compliance:** screens → hooks → repositories; `src/lib` stays pure; one repository for the cross-table work; amounts in integer paise with checked sums through `money.ts`; UUIDs and timestamps preserved; soft deletes everywhere except the approved restore replacement; no schema or migration change; Expo Go compatible; `docs/ARCHITECTURE.md` and `CLAUDE.md` unchanged; no Git operations.
+
 ### T8.1 — CSV + XLSX export
 
-- **Status:** Implemented, verified and accepted by the owner, with one deferred compatibility issue (T8.1-F1, below). Verified by the automated checks below (Node and Jest, not Android) and by the owner's Android verification in Expo Go (30 checks: 29 passed, 1 passed with a known compatibility issue, no functional blockers). **Pending:** the Git commit, push, pull request and merge, by the owner. Section 13 defines T8.1 as "CSV + XLSX export via the share sheet, with a warning"; M8's acceptance line covers backup, restore and import (T8.2, T8.3), not export. Files were read back with SheetJS in tests, not opened in a spreadsheet app.
+- **Status:** Implemented, verified, accepted by the owner, committed and merged, with one deferred compatibility issue (T8.1-F1, below). Verified by the automated checks below (Node and Jest, not Android) and by the owner's Android verification in Expo Go (30 checks: 29 passed, 1 passed with a known compatibility issue, no functional blockers). Section 13 defines T8.1 as "CSV + XLSX export via the share sheet, with a warning"; M8's acceptance line covers backup, restore and import (T8.2, T8.3), not export. Files were read back with SheetJS in tests, not opened in a spreadsheet app.
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t8-1-export` (from `c0a7a9e`)
 - **Files created:** `src/lib/export.ts`, `src/lib/csv.ts`, `src/lib/xlsx.ts`, `src/hooks/useExport.ts`, `app/export.tsx`, `__tests__/export.test.ts`, `__tests__/csv.test.ts`, `__tests__/xlsx.test.ts`
@@ -34,7 +181,7 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - **Privacy confirmation (D14):** Export first shows, in the screen, "This file isn't encrypted. It contains your transactions and notes. Anyone who gets it can read it. Only share it with apps and people you trust." with the period and count, and Share file and Cancel. Nothing is read, written or shared before Share file; Cancel does nothing. No extra authentication beyond the app lock.
   - **On Share file:** the repositories are read again. If the period's key, label or transaction count, or the format, differs from what was confirmed (for example a new transaction, or the current cycle ended), nothing is written: the preview refreshes and the user is asked to confirm again. The same snapshot then produces the CSV, or both workbook sheets.
   - **Rows (D5–D7):** live transactions only, oldest first (occurred time, then created time, then id); Section 11 columns `date,type,amount_rupees,category,payment_mode,note`; local `YYYY-MM-DD` dates (the time of day isn't exported); positive amounts with two decimals and no symbol or grouping, from integer paise through `formatPaiseDecimal` (D3); the stored type, so a refund is a `credit` in its category with no link. Archived categories export by name. **A transaction whose category can't be found stops the export (D15):** no file is written and no substitute name is used. Lending is never included.
-  - **CSV (D8, D9):** UTF-8 with a byte-order mark; CRLF after every record; RFC 4180 quoting (comma, quote, CR, LF, or leading or trailing whitespace). **Formula guard** on category names and notes: one apostrophe is added when the text, after leading spaces, invisible format characters and apostrophes, starts with `=`, `+`, `-` or `@`, their full-width or small forms, the minus sign U+2212, a C0 or C1 control character (tab, CR and LF included), or U+2028/U+2029. **Convention recorded for T8.3:** a field was guarded exactly when it starts with an apostrophe and the rest would be guarded by the same rule; removing that one apostrophe restores it. No import or decoding was implemented.
+  - **CSV (D8, D9):** UTF-8 with a byte-order mark (removed in T8.2 for T8.1-F1; see below); CRLF after every record; RFC 4180 quoting (comma, quote, CR, LF, or leading or trailing whitespace). **Formula guard** on category names and notes: one apostrophe is added when the text, after leading spaces, invisible format characters and apostrophes, starts with `=`, `+`, `-` or `@`, their full-width or small forms, the minus sign U+2212, a C0 or C1 control character (tab, CR and LF included), or U+2028/U+2029. **Convention recorded for T8.3:** a field was guarded exactly when it starts with an apostrophe and the rest would be guarded by the same rule; removing that one apostrophe restores it. No import or decoding was implemented.
   - **XLSX (D10, D12):** exactly two sheets.
     - **Summary:** Period, Transactions (count), Exported (local date and time); Credits (excluding refunds), Debits (net of refunds), Net; a table `category,income_rupees,debits_rupees,refunds_rupees,net_spend_rupees` (by net spend, then income); a note that lending isn't included and linked refunds reduce spending. Totals come from `summarizeSpending` and are cross-checked per category. Categories with the same name stay separate rows, labelled with their type and, if needed, a number.
     - **Transactions:** the six columns, with real date cells (`yyyy-mm-dd`), numeric amounts (`0.00`), and all text as string cells. No formulas, macros or styles.
@@ -85,11 +232,12 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - **Observed:** in the owner's Android spreadsheet app, the first CSV header appears as `ï»¿date` instead of `date`. The transaction dates appear correct.
   - **Likely cause (not yet confirmed):** that app doesn't interpret the UTF-8 byte-order mark (D9) as one; `ï»¿` is how the BOM's three bytes look when read as a single-byte encoding. This was observed in one app; it isn't known to affect all spreadsheet apps.
   - **Plan:** investigate and correct it during T8.2 under a narrowly approved scope exception. Evaluate BOM-free UTF-8 and compatibility with the spreadsheet apps that matter before choosing the correction. The fix must keep the exact six-column header, Kannada and other Unicode text, CSV quoting and escaping, the formula guard, monetary precision, and compatibility with T8.3 import.
-  - **Not implemented in T8.1.** The CSV serializer is unchanged.
-- **Pending:**
-  - T8.1-F1, in T8.2 (above).
-  - Git commit, push, pull request and merge, by the owner.
+  - **Not implemented in T8.1.** The CSV serializer was unchanged in T8.1.
+  - **Resolved in T8.2** (UTF-8 without a byte-order mark; see the T8.2 entry): the owner verified the header correction and Kannada and other Unicode text on Android.
+- **Pending:** none (T8.1-F1 resolved in T8.2, above).
 - **Final file scope (read-only `git status`, 2026-12-24 IST):** 8 files created, 7 modified, 0 deleted, as listed above; nothing staged. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`), `CLAUDE.md` (`aba2f7bd…08d44ef`) and `app.json` (`68df1cc2…bcf3077`) checksums are unchanged. No Git operations were run during T8.1.
+- **Commit:** `dd98273` — `feat: add CSV and XLSX transaction exports` (2026-12-24 20:03:31 IST; parent `c0a7a9e`; 15 files changed: 8 created, 7 modified, 0 deleted; 2,671 insertions, 16 deletions)
+- **Merge:** pull request #15, merge commit `806c190` (2026-12-24 20:05:34 IST), merged into `main`. Verified with read-only Git commands during T8.2: `806c190` has parents `c0a7a9e` and `dd98273`, its tree is identical to `dd98273` (`99c78ad`), and it is on `origin/main` as last fetched; the remote wasn't independently rechecked because SSH authentication isn't available in this shell.
 - **Architecture compliance:** screens → hooks → repositories; `src/lib` stays pure; money in integer paise through `money.ts`; cycles through `cycle.ts`; refund-aware totals through `summarizeSpending`; no schema, migration or repository changes; Expo Go compatible; `docs/ARCHITECTURE.md` and `CLAUDE.md` unchanged; no Git operations.
 
 ### T7.1 — Biometric/PIN gate

@@ -4,7 +4,6 @@
 // is fictional.
 
 import {
-  CSV_BOM,
   CSV_LINE_END,
   csvField,
   guardFormula,
@@ -34,23 +33,38 @@ describe('csvField (RFC 4180)', () => {
 });
 
 describe('toCsv', () => {
-  it('starts with the BOM and ends every record, the last too, with CRLF', () => {
+  it('has no byte-order mark and ends every record, the last too, with CRLF', () => {
     expect(
       toCsv([
         ['a', 'b'],
         ['1', 'x,y'],
       ]),
-    ).toBe('\uFEFFa,b\r\n1,"x,y"\r\n');
-    expect(CSV_BOM).toBe('\uFEFF');
+    ).toBe('a,b\r\n1,"x,y"\r\n');
     expect(CSV_LINE_END).toBe('\r\n');
   });
 
+  it('T8.1-F1: starts with the exact header bytes; Unicode stays UTF-8', () => {
+    const text = toCsv([
+      ['date', 'type', 'amount_rupees', 'category', 'payment_mode', 'note'],
+      ['2026-12-01', 'debit', '1200.50', 'ಊಟ', 'upi', 'ತರಕಾರಿ, "ಹಣ್ಣು"'],
+    ]);
+    const bytes = new TextEncoder().encode(text);
+    expect([...bytes.subarray(0, 5)]).toEqual([0x64, 0x61, 0x74, 0x65, 0x2c]);
+    expect(text.charCodeAt(0)).not.toBe(0xfeff);
+    expect(new TextDecoder('utf-8', { fatal: true }).decode(bytes)).toBe(
+      'date,type,amount_rupees,category,payment_mode,note\r\n' +
+        '2026-12-01,debit,1200.50,ಊಟ,upi,"ತರಕಾರಿ, ""ಹಣ್ಣು"""\r\n',
+    );
+    // ಊ (U+0C8A) is three UTF-8 bytes.
+    expect([...new TextEncoder().encode('ಊ')]).toEqual([0xe0, 0xb2, 0x8a]);
+  });
+
   it('keeps line breaks inside a quoted field intact', () => {
-    expect(toCsv([['one\ntwo', 'z']])).toBe('\uFEFF"one\ntwo",z\r\n');
+    expect(toCsv([['one\ntwo', 'z']])).toBe('"one\ntwo",z\r\n');
   });
 
   it('a header alone is one record', () => {
-    expect(toCsv([['h']])).toBe('\uFEFFh\r\n');
+    expect(toCsv([['h']])).toBe('h\r\n');
   });
 });
 

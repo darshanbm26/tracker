@@ -305,6 +305,13 @@ function writeSetting<K extends AppSettingKey>(
   }
 }
 
+// Records when a complete encrypted backup file was created (task T8.2,
+// owner decision D9): not that it was saved or received anywhere.
+export function saveLastBackupAt(createdAt: number): void {
+  const time = requireTimestamp(createdAt, 'lastBackupAt');
+  inTransaction((tx) => writeSetting(tx, 'last_backup_at', String(time)));
+}
+
 // Skipping onboarding: marks it done and changes nothing else.
 export function completeOnboarding(): void {
   inTransaction((tx) => writeSetting(tx, 'onboarding_done', '1'));
