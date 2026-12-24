@@ -50,7 +50,8 @@ export default function SettingsScreen() {
       | '/export'
       | '/backup'
       | '/restore'
-      | '/import',
+      | '/import'
+      | '/about',
   ) => {
     if (navigating.current) {
       return;
@@ -222,6 +223,22 @@ export default function SettingsScreen() {
           <Text style={[styles.rowLabel, { color: colors.text }]}>
             Import from template
           </Text>
+          <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
+        </Pressable>
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="About"
+          accessibilityHint="Shows the app version, license and source link"
+          onPress={() => open('/about')}
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons
+            name="information-circle-outline"
+            size={22}
+            color={colors.text}
+          />
+          <Text style={[styles.rowLabel, { color: colors.text }]}>About</Text>
           <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
         </Pressable>
       </View>
