@@ -1,8 +1,10 @@
 // CSV serialization for exports (docs/ARCHITECTURE.md, Section 11; task
 // T8.1). Pure: no React, no database.
 //
-// Format: UTF-8 with a byte-order mark (so spreadsheet apps detect UTF-8 for
-// Kannada and other scripts), CRLF after every record, RFC 4180 quoting. A
+// Format: UTF-8 without a byte-order mark (task T8.2, fix T8.1-F1: an
+// Android spreadsheet app showed the mark as "ï»¿" before the first header;
+// some desktop Excel versions then need an explicit UTF-8 import to show
+// non-ASCII text correctly), CRLF after every record, RFC 4180 quoting. A
 // field is quoted when it contains a comma, a double quote, CR or LF, or
 // starts or ends with whitespace; embedded double quotes are doubled. Values
 // are never trimmed or otherwise changed, except by the formula guard below.
@@ -24,7 +26,6 @@
 // characters, guarding "'=x" gives "''=x", so removing one apostrophe from
 // such fields restores the exported value.
 
-export const CSV_BOM = '\uFEFF';
 export const CSV_LINE_END = '\r\n';
 
 // Skipped before looking for a trigger: space separators, common invisible
@@ -57,12 +58,9 @@ export function csvField(value: string): string {
   return NEEDS_QUOTES.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-// The whole file: the byte-order mark, then each record followed by CRLF.
+// The whole file: each record followed by CRLF. No byte-order mark.
 export function toCsv(records: readonly (readonly string[])[]): string {
-  return (
-    CSV_BOM +
-    records
-      .map((record) => record.map(csvField).join(',') + CSV_LINE_END)
-      .join('')
-  );
+  return records
+    .map((record) => record.map(csvField).join(',') + CSV_LINE_END)
+    .join('');
 }

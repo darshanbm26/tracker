@@ -1,12 +1,21 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useRef } from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
 
 import { CycleButton } from '../../src/components/CyclePreview';
 import { useAppLock } from '../../src/hooks/useAppLock';
+import { useLastBackupAt } from '../../src/hooks/useBackup';
 import { useCycleSettings } from '../../src/hooks/useCycleSettings';
 import { useTheme } from '../../src/hooks/useTheme';
+import { formatLocalDate, localDateOf } from '../../src/lib/dates';
 import { minTouchTarget, spacing } from '../../src/theme/spacing';
 import { typography } from '../../src/theme/typography';
 
@@ -20,6 +29,8 @@ export default function SettingsScreen() {
   // App lock (Section 10). Both directions need the phone's authentication;
   // the switch shows only the saved state.
   const lock = useAppLock();
+  // Reloaded on focus: when the last complete backup file was created.
+  const lastBackupAt = useLastBackupAt();
   const toggleLock = () => {
     void (lock.enabled ? lock.disable() : lock.enable());
   };
@@ -31,7 +42,15 @@ export default function SettingsScreen() {
     }, [reload]),
   );
 
-  const open = (path: '/budgets' | '/categories' | '/cycle' | '/export') => {
+  const open = (
+    path:
+      | '/budgets'
+      | '/categories'
+      | '/cycle'
+      | '/export'
+      | '/backup'
+      | '/restore',
+  ) => {
     if (navigating.current) {
       return;
     }
@@ -40,7 +59,10 @@ export default function SettingsScreen() {
   };
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <ScrollView
+      style={{ backgroundColor: colors.background }}
+      contentContainerStyle={styles.container}
+    >
       <View
         style={[
           styles.card,
@@ -146,6 +168,43 @@ export default function SettingsScreen() {
           <Text style={[styles.rowLabel, { color: colors.text }]}>Export</Text>
           <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
         </Pressable>
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Backup now"
+          accessibilityHint="Opens encrypted backup"
+          onPress={() => open('/backup')}
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons
+            name="shield-checkmark-outline"
+            size={22}
+            color={colors.text}
+          />
+          <View style={styles.rowText}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>
+              Backup now
+            </Text>
+            <Text style={[styles.rowDetail, { color: colors.textMuted }]}>
+              {lastBackupAt === null
+                ? 'No backup file created yet'
+                : `Last backup file created: ${formatLocalDate(localDateOf(lastBackupAt.at), lastBackupAt.now)}`}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
+        </Pressable>
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Restore"
+          accessibilityHint="Opens restore from a backup file"
+          onPress={() => open('/restore')}
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons name="arrow-undo-outline" size={22} color={colors.text} />
+          <Text style={[styles.rowLabel, { color: colors.text }]}>Restore</Text>
+          <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
+        </Pressable>
       </View>
       {lock.message !== null ? (
         <Text
@@ -171,13 +230,13 @@ export default function SettingsScreen() {
       <Text style={[styles.message, { color: colors.textMuted }]}>
         More settings will appear here.
       </Text>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
+    flexGrow: 1,
     padding: spacing.md,
     gap: spacing.lg,
   },

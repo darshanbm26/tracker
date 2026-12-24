@@ -274,8 +274,7 @@ describe('exportRows and buildCsv', () => {
       throw new Error('expected rows');
     }
     expect(buildCsv(result.rows)).toBe(
-      '\uFEFF' +
-        'date,type,amount_rupees,category,payment_mode,note\r\n' +
+      'date,type,amount_rupees,category,payment_mode,note\r\n' +
         '2026-12-01,credit,50000.00,Salary,bank,\r\n' +
         '2026-12-02,debit,0.01,Food,cash,chai\r\n' +
         '2026-12-03,debit,10000000.00,Old hobby,upi,"big, ""quoted""\nline"\r\n',
@@ -350,7 +349,7 @@ describe('exportRows and buildCsv', () => {
 
   it('an empty export is the header alone', () => {
     expect(buildCsv([])).toBe(
-      '\uFEFFdate,type,amount_rupees,category,payment_mode,note\r\n',
+      'date,type,amount_rupees,category,payment_mode,note\r\n',
     );
   });
 
