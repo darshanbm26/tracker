@@ -8,9 +8,106 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T6.1 — Budgets screen + progress on Home
+
+- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("80% and 100% states appear at the right thresholds, based on net spend") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. **Pending:** the Git commit, push, pull request and merge, to be done by the owner.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t6-1-budgets` (from `4ec40b4`)
+- **Files created:** `src/lib/budgetList.ts`, `src/hooks/useBudgets.ts`, `app/budgets.tsx`, `app/budget/[id].tsx`, `src/components/BudgetRow.tsx`, `__tests__/budgetList.test.ts`
+- **Files modified:** `app/(tabs)/settings.tsx` (a Budgets row only; the Salary cycle clipping fix is kept), `CHANGELOG.md` (this entry; T5.1 commit and merge details), `README.md` (status line only)
+- **Files deleted:** none. No dependency, schema or migration changes: `package.json`, `package-lock.json`, `app.json`, `src/db/`, `drizzle/`, the repositories, `src/lib/budget.ts`, `money.ts`, `cycle.ts`, `lending.ts`, `home.ts`, Home, Transactions, Categories, Lending, the theme, `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged.
+- **Changes:**
+  - **Settings:** a "Budgets" row under Categories opens `/budgets`. This is the only new entry point (D9).
+  - **Budgets screen (`app/budgets.tsx`):**
+    - the current salary cycle's label and a note that progress is net spending;
+    - active budgets, each with the category's icon and name ("Archived" where applicable), this cycle's net spend, a thin accent bar capped at 100% wide, and a line such as "80% of ₹5,000 · Near budget · ₹1,000 left", "100% of ₹5,000 · Budget reached" or "120% of ₹5,000 · Over by ₹1,000";
+    - an "Off" section for budgets turned off ("₹3,000 budget · Off");
+    - tap a row to edit it; Add in the header and in the empty state;
+    - loading, error with "Try again", empty and refresh-failed states.
+  - **Form (`app/budget/[id].tsx`, `new` to create):**
+    - **Create:** the existing `CategoryPicker` with eligible categories only, and the existing `AmountInput` ("Budget per cycle").
+    - **Edit:** the category is fixed and shown; the amount can change; the On or Off state is shown in words with a "Turn off budget" or "Turn on budget" button. There is no delete.
+    - Inline errors; Save in the header, disabled while invalid, unchanged or saving; the back arrow cancels; values are kept after a failed save.
+  - **`src/lib/budgetList.ts` (pure):**
+    - the list view: progress through `summarizeSpending`, `activeBudgetStatuses` and `isInCycle`, so it is identical to Home's; grouping and ordering;
+    - the detail text (Home's `budgetLabel` plus "₹x left"); category eligibility and messages; amount parsing (`parseRupeesToPaise`, no business maximum) and messages; the arithmetic-safety check; form validation.
+  - **`src/hooks/useBudgets.ts`:**
+    - `useBudgets` (the list) and `useBudgetEditor` (create, change the amount, turn off or on), built on the repositories;
+    - reloads on focus and on return to the foreground (reusing `useFocusReload` from `useLending`);
+    - before every write, the budgets, categories and transactions are read again and the form is checked against them;
+    - a ref refuses repeated saves and repeated lifecycle actions; repository errors become form errors or messages.
+  - **`src/components/BudgetRow.tsx`:** one row with its bar, using `budgetBarPercent` from `home.ts` and theme tokens only.
+- **Decisions (owner-approved, Stage 2):**
+  - **D1 (routes):** `app/budgets.tsx` (Section 6.1) and `app/budget/[id].tsx`, with `new` reserved for creating. A missing, malformed or unknown id shows "This budget no longer exists."
+  - **D2 (eligibility):** live, non-archived debit or both categories without a live budget. A budget that is off still blocks a second one, so it is turned back on instead. A soft-deleted budget doesn't block.
+  - **D3 (lifecycle):** create, change the amount, turn off, turn back on. No delete in the UI. Turning on is refused with a message if the category already has another active budget, and both records are kept as they were.
+  - **D4 (amounts):** no business maximum; positive safe-integer paise only. The ₹1 crore transaction maximum doesn't apply. A save is refused if the budget plus every live amount in its category wouldn't be a safe integer: that bounds net spend and "remaining" in any cycle. If a figure still can't be represented, the screen shows its error state instead of a wrong amount.
+  - **D5 (ordering):** active budgets first, then off; within each, the category's sort order, then name, then budget id.
+  - **D6 (cycle):** the current salary cycle only on the Budgets screen; Home's cycle navigation is unchanged.
+  - **D7 (colours):** the accent bar and textual states, as on Home; no new colours, and colour is never the only signal.
+  - **D8 (archived categories):** an existing budget stays listed, counted, editable and switchable, labelled "Archived"; archived categories can't be chosen for a new budget.
+  - **D9 (entry point):** Settings → Budgets only.
+- **Thresholds and calculations:**
+  - States come only from `budgetStatus`'s exact integer comparisons (warning when 5 × spend ≥ 4 × budget; the 100% state when spend ≥ budget), never from the percentage.
+  - The percentage is rounded down, so it can't show 80% or 100% early. For a ₹5,000 budget: ₹0 → 0%; ₹3,999.99 → 79%, normal; ₹4,000 → 80%, near budget; ₹4,999.99 → 99%, near budget; ₹5,000 → 100%, budget reached; ₹6,000 → 120%, over by ₹1,000.
+  - Linked refunds reduce their category in the cycle where they occur; unlinked credits and lending don't count; negative net spend shows its signed amount at 0%.
+  - Past cycles on Home are still compared with the current budgets, with the existing note. No budget history or rollover.
+- **Verification (2026-12-24 IST, this machine; Node and Jest, not Android):**
+  - **`npm test`:** 13/13 suites; 529 passed, 15 skipped (time-zone-specific tests), 0 failed, 544 total. The new `budgetList.test.ts` has 26 tests:
+    - the six thresholds, and every paisa around 80% and 100% (the percentage never runs ahead of the state);
+    - refunds: ₹4,500 − ₹600 = ₹3,900 (78%, normal); ₹5,500 − ₹500 = ₹5,000 (100%, budget reached); ₹6,000 − ₹1,100 = ₹4,900 (98%, near budget); ₹6,000 − ₹600 = ₹5,400 (108%, still over);
+    - a refund in a later cycle making spend negative; unlinked credits, other categories and other cycles ignored; half-open boundaries; a transition cycle after a start-day change; agreement with Home's `cycleSummary`;
+    - the empty list, ordering and grouping, archived and missing categories, zero spending, the overflow error;
+    - eligibility (debit, both, credit, archived, off and soft-deleted budgets), amount parsing with no business maximum, form validation and the arithmetic-safety check.
+  - **Coverage of `src/lib/budgetList.ts`:** 98.52% of lines, 96.15% of functions, 77.61% of branches.
+  - **Time zones:** `budgetList`, `budget`, `homeSummary`, `homeNavigation`, `cycle` and `cycleChange` passed in UTC (261 passed, 7 skipped), Asia/Kolkata (262, 6) and America/New_York (264, 4).
+  - **Disposable-database hook harness (scratchpad):** 62/62 in UTC, Asia/Kolkata and America/New_York, two launches (59 + 3).
+    - It runs the real hooks (`useBudgets`, `useBudgetEditor`, `useHomeSummary`) under real React 19.3, with the real repositories, migrations and seed. Stand-ins: expo-sqlite on node:sqlite with failure injection, expo-crypto, Expo Router's `useFocusEffect`, React Native's `AppState`. This is not Android and not a device database.
+    - It covered:
+      - the empty list; credit categories not offered; invalid forms writing nothing; an insert failure with retry; create once with a repeat tap refused; a duplicate budget refused without overwriting;
+      - the thresholds step by step (79%, 80%, 99%, 100%, 120%), each identical on Home; the ₹1,100 refund; lending excluded;
+      - a zero-spending budget on both screens; Home totals unchanged by creating, editing or turning off budgets;
+      - an archived category's budget kept, counted and editable, but not offered for a new budget;
+      - editing the amount (Home uses the new limit); turning off (listed under Off, gone from Home, still blocking a second budget); a conflicting active budget blocking turn-on with records preserved; turning back on after the other was soft-deleted;
+      - a past cycle on Home compared with the current budget; unknown, malformed and deleted budgets;
+      - load and refresh failures with retry; foreground reload; listener cleanup on blur;
+      - no personal data in console output; persistence after a restart (second launch).
+  - **Static checks:** `npm run lint`, `npm run typecheck` and `npm run format:check` pass.
+  - **Expo:** `npx expo install --check`: dependencies up to date. `npx expo-doctor`: 20/20.
+  - **Android export:** `npx expo export --platform android` (into the scratchpad) succeeded; the bundle contains the new screens' text (strings with "·" are stored as UTF-16 by Hermes).
+  - **Problems found and fixed along the way (all in the harness, not the app):**
+    - it created a refund with `createTransaction` instead of `createRefund`;
+    - it linked a ₹1,100 refund to a ₹1,000 debit, which the repository correctly refused;
+    - it expected Home to step back to a cycle before the earliest transaction.
+  - **Not done:** no native build. Device checks are the owner's (below).
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** the owner reported all 13 manual checks passed (0 failed, 0 skipped) and approved T6.1. These are the owner's reported results:
+  1. Settings → Budgets navigation and layout.
+  2. Budget creation.
+  3. Category eligibility and duplicate-budget protection.
+  4. Correct 80% and 100% spending thresholds.
+  5. Linked refunds reducing budget usage.
+  6. Home budget progress.
+  7. Editing a budget amount, with Home refreshing.
+  8. Turning budgets off.
+  9. Turning budgets back on.
+  10. Archived-category handling.
+  11. Lending excluded from budget spending.
+  12. Light and dark themes, scrolling, keyboard and amount readability.
+  13. Persistence after restarting the app.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 6 files created, 3 modified, 0 deleted, as listed above; nothing staged. No dependency, schema or migration changes. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`) and `CLAUDE.md` (`aba2f7bd…08d44ef`) checksums are unchanged. No Git operations were run during T6.1; all of them, intent-to-add included, are the owner's.
+- **Git:** commit, push, pull request and merge are pending, to be done by the owner.
+- **Architecture compliance:** screens → hooks → repositories; `src/lib` stays pure; money in integer paise through `money.ts`; cycles through `cycle.ts`; budget states only through `budget.ts`; soft-deleted rows excluded; UUIDs and timestamps by the existing repositories; no schema change; Expo Go compatible; no new dependency; no Git operations.
+- **Known issues and follow-ups:**
+  - **Budgets use their current definitions across salary cycles; there is no budget history or rollover** (Section 7.5): editing a budget changes how past cycles look on Home, which says so.
+  - **Budget deletion isn't exposed in the UI (D3):** budgets can be turned off and back on.
+  - **The Budgets screen shows the current cycle only (D6);** Home has the cycle navigation.
+  - **Budget states appear on screen only:** there are no notifications.
+  - **The current cycle changes at the next refresh** (focus or return to the foreground) after it ends.
+  - **Dependency audit advisories remain open** (unchanged; no dependency changes).
+
 ### T5.1 — People + ledger + balances
 
-- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("lent 1,500 → received 450 → received 400 shows a ₹650 balance owed to the user") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. **Pending:** the Git commit, push, pull request and merge, to be done by the owner.
+- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("lent 1,500 → received 450 → received 400 shows a ₹650 balance owed to the user") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. Committed and merged into `main` (below); this completes M5 (Lending).
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t5-1-lending` (from `54d1eac`)
 - **Files created:** `src/lib/people.ts`, `src/hooks/useLending.ts`, `src/hooks/usePersonLedger.ts`, `app/people/[id].tsx`, `app/people/new.tsx`, `app/people/entry.tsx`, `src/components/PersonRow.tsx`, `src/components/LendingEntryRow.tsx`, `src/components/DirectionPicker.tsx`, `__tests__/people.test.ts`
@@ -95,7 +192,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 - **Process note:** during implementation, `git add -N .` (intent-to-add) was run without approval. It added empty index entries for the 10 new files (no content staged) and was reversed at once with `git rm --cached` on exactly those files; HEAD and the files were unaffected. All Git operations, intent-to-add included, are reserved for the owner.
 - **Final file scope (read-only `git status`, 2026-12-24 IST):** 10 files created, 3 modified, 0 deleted, as listed above; nothing staged. No dependency, schema or migration changes. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`) and `CLAUDE.md` (`aba2f7bd…08d44ef`) checksums are unchanged.
-- **Git:** commit, push, pull request and merge are pending, to be done by the owner.
+- **Commit:** `80f4497` — `feat: add lending people management, ledgers and balances` (2026-12-24 16:36:39 IST; 13 files changed: 10 created, 3 modified, 0 deleted; 2,867 insertions, 9 deletions)
+- **Merge:** pull request #12, merge commit `4ec40b4` (2026-12-24 16:40:21 IST), merged into `main`. Verified with read-only Git commands: `4ec40b4` has parents `54d1eac` and `80f4497`, its tree is identical to `80f4497` (`f29c066`), and it is on `origin/main` as last fetched; the remote wasn't independently rechecked during T6.1 Stage 1 because SSH authentication isn't available in this shell. The owner reports local `main` synchronized and the working tree clean.
 - **Architecture compliance:** screens → hooks → repositories; `src/lib` stays pure; money in integer paise through `money.ts`; dates through `dates.ts`; balances only through `lending.ts` (and Home's `outstandingLending`); soft-deleted rows excluded; UUIDs and timestamps by the existing repositories; no schema change; Expo Go compatible; no new dependency.
 - **Known issues and follow-ups:**
   - **Editing and deleting people and lending entries are deferred (v1 scope, D2 and D6):** a mistaken entry can't be changed or removed in the app yet.
