@@ -2,6 +2,7 @@
 
 import {
   formatPaise,
+  formatPaiseDecimal,
   MAX_TRANSACTION_PAISE,
   parseRupeesToPaise,
   sumPaise,
@@ -278,4 +279,52 @@ describe('sumPaise', () => {
       expect(() => sumPaise([1, value])).toThrow(RangeError);
     },
   );
+});
+
+describe('formatPaiseDecimal', () => {
+  it.each([
+    [1, '0.01'],
+    [9, '0.09'],
+    [10, '0.10'],
+    [99, '0.99'],
+    [100, '1.00'],
+    [7536, '75.36'],
+    [7530, '75.30'],
+    [1050000, '10500.00'],
+    [123456789, '1234567.89'],
+    [MAX_TRANSACTION_PAISE, '10000000.00'],
+    [0, '0.00'],
+    [-1, '-0.01'],
+    [-50, '-0.50'],
+    [-65000, '-650.00'],
+    [MAX_SAFE, '90071992547409.91'],
+    [-MAX_SAFE, '-90071992547409.91'],
+  ])('formats %p as %p', (paise, text) => {
+    expect(formatPaiseDecimal(paise)).toBe(text);
+  });
+
+  it('uses an ASCII minus, no symbol and no grouping', () => {
+    const text = formatPaiseDecimal(-123456789);
+    expect(text).toBe('-1234567.89');
+    expect(text).not.toMatch(/[\u2212₹,]/);
+  });
+
+  it('round-trips with parseRupeesToPaise for positive amounts', () => {
+    for (const paise of [1, 99, 100, 7536, 1050000, MAX_TRANSACTION_PAISE]) {
+      const parsed = parseRupeesToPaise(formatPaiseDecimal(paise));
+      expect(parsed).toEqual({ ok: true, paise });
+    }
+  });
+
+  it.each([1.5, Number.NaN, Infinity, MAX_SAFE + 1])(
+    'throws for a non-integer or unsafe value %p',
+    (value) => {
+      expect(() => formatPaiseDecimal(value)).toThrow(RangeError);
+    },
+  );
+
+  it('leaves formatPaise unchanged', () => {
+    expect(formatPaise(1050000)).toBe('₹10,500');
+    expect(formatPaise(-65000)).toBe('\u2212₹650');
+  });
 });

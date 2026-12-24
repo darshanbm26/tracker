@@ -121,3 +121,18 @@ export function sumPaise(values: readonly number[]): number {
   }
   return total;
 }
+
+// Formats paise as a plain machine-readable decimal for export files
+// (Section 11, `amount_rupees`): always two decimals, no currency symbol,
+// no digit grouping and an ASCII minus sign: 7536 → "75.36",
+// 1050000 → "10500.00", 1 → "0.01", −50 → "-0.50". Built from the digits of
+// the integer, never through floating point. formatPaise stays the
+// display format.
+export function formatPaiseDecimal(paise: number): string {
+  if (!Number.isSafeInteger(paise)) {
+    throw new RangeError('paise must be a safe integer');
+  }
+  const sign = paise < 0 ? '-' : '';
+  const digits = String(Math.abs(paise)).padStart(3, '0');
+  return `${sign}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+}
