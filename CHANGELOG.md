@@ -8,9 +8,159 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T7.1 — Biometric/PIN gate
+
+- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("with the lock on, the app content isn't visible before authentication (including in the Android recent-apps preview where possible)") is satisfied in the tested environment, Expo Go on the owner's Android phone: by the automated checks below and by the owner's Android verification (29/29 passed). **Pending:** the Git commit, push, pull request and merge, to be done by the owner. The limitations below still apply; the owner's passing tests don't remove them.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t7-1-app-lock` (from `827137d`)
+- **Files created:** `src/lib/appLock.ts`, `src/hooks/useAppLock.ts`, `src/components/AppLock.tsx`, `__tests__/appLock.test.ts`
+- **Files modified:**
+  - `app/_layout.tsx`: the gate between the database and onboarding gates;
+  - `app/(tabs)/settings.tsx`: the App lock row;
+  - `src/components/Onboarding.tsx` and `src/hooks/useOnboarding.ts`: onboarding step 2;
+  - `package.json` and `package-lock.json`: two dependencies;
+  - `CHANGELOG.md`: this entry, plus the T6.1 commit and merge details;
+  - `README.md`: the status line only.
+- **Files deleted:** none.
+- **Unchanged:** `app.json`; the settings repository, schema, migrations and seed; financial repositories and calculations; other screens; `docs/ARCHITECTURE.md`; `CLAUDE.md`.
+- **Dependencies** (`npx expo install expo-local-authentication expo-screen-capture`; Expo's SDK 58 resolution, with no force, overrides or audit fixes):
+  - **`expo-local-authentication` ~58.0.3** (installed 58.0.3): the Section 5 app lock module.
+  - **`expo-screen-capture` ~58.0.6** (installed 58.0.6): **an explicit, narrow exception the owner approved (D5).** It isn't in Section 5. It is used only for the Section 13 recent-apps privacy requirement (FLAG_SECURE).
+  - Both are bundled in Expo Go for SDK 58, so no development build is needed.
+  - `package-lock.json` added exactly these two packages. No transitive packages changed.
+  - `expo-secure-store` isn't needed: no secrets are stored.
+- **`app.json`:** unchanged (D10). `expo install` didn't add a plugin entry. The authentication plugin only adds the Android biometric permissions, which the library's own Android manifest already declares, plus an iOS Face ID text. It isn't required for Android.
+- **Changes:**
+  - **Root gate (`AppLockGate`):** order is database, then app lock, then onboarding, then the existing Stack.
+    - `app_lock_enabled` is read synchronously before the first render.
+    - While locked, or if the setting can't be read, only the lock screen renders. The navigator isn't mounted, so no tab, modal, editor, Settings screen or deep-linked route exists behind it, and Android back leaves Tracker.
+    - While the app is in the background with the lock on, the navigator stays mounted under an opaque cover. The cover isn't interactive and hides the app from accessibility.
+    - Returning within 60 seconds keeps the screen and unsaved input. Relocking after 60 seconds unmounts the navigator (D3), so unsaved input and navigation state are lost; saved data is unaffected.
+  - **Lock screen:** the Tracker name, an Ionicons lock icon, an explanation, and Unlock (Try again after a failure).
+    - Failure and cancellation messages are in an accessible live region.
+    - "Cancel and try again" appears while a request is pending.
+    - It uses theme tokens and the existing 44 dp buttons, and sits in a scroll view for large fonts.
+    - No financial data, no keypad, no bypass.
+  - **Setting read failure:** a neutral error screen with Try again only.
+    - Authentication can't open it.
+    - A successful retry applies the saved setting (locked if on).
+    - Onboarding's "Continue without setup" sits below the gate, so it can't bypass it.
+  - **Settings → App lock:**
+    - The row explains fingerprint, face or screen lock, the 60 seconds, and that screenshots and screen recording are blocked while it's on.
+    - The switch shows only the saved state, and the whole row (role `switch`) is the touch target.
+    - Turning it on:
+      1. `getEnrolledLevelAsync`: if NONE, it explains how to set a screen lock and stays off. A PIN-only device (SECRET) is accepted.
+      2. Authentication.
+      3. Native protection on.
+      4. Save `'1'`.
+    - Turning it off: authentication, save `'0'`, then native protection off.
+    - Every failure leaves the saved state, and what the switch shows, as it was. The rollback and removal failures are reported, with "Allow screenshots again" to retry.
+    - Taps are ignored while busy, and Cancel is offered while a request is pending.
+  - **Onboarding step 2 (deferred from T4.1):**
+    - Step 1's Continue still saves the day exactly as before, and its Skip keeps the current cycle. Both lead to "Lock Tracker?".
+    - That step explains device authentication and the screenshot restriction.
+    - "Turn on app lock" uses the same authenticated flow as Settings; "Not now" writes nothing. If the lock is already on, it says so and offers only Continue.
+    - `onboarding_done` is still saved after step 1, and no new settings keys were added. If the app closes during step 2, the next launch opens the app with the lock as it was, on only if it was successfully turned on (accepted behaviour).
+    - Existing onboarded users don't see onboarding.
+- **Lifecycle and authentication** (pure rules in `src/lib/appLock.ts`; the store and native calls in `src/hooks/useAppLock.ts`):
+  - **Phases:** `error`, `disabled`, `locked` and `unlocked`. Foreground or background is tracked from AppState separately from authentication.
+  - **Cold start:** with the lock on, always locked. The store lives in a module, so no session flag is saved. One automatic prompt per lock event, only in the foreground (D7). After a cancel or failure, the user presses Try again; there's no prompt loop.
+  - **60 seconds:** each background period records both `Date.now()` and `performance.now()`, and the larger elapsed value is used.
+    - 59,999 ms keeps the session; exactly 60,000 ms and above relock.
+    - Missing, negative or non-finite values relock.
+    - Repeated background events keep the original time, and repeated foreground events are ignored.
+    - No timer runs in the background.
+    - The two clocks cover ordinary anomalies (a changed date and time, or deep sleep pausing the monotonic clock). **They are not a trusted or tamper-proof time source.**
+  - **Authentication:**
+    - One request at a time across the app, with a new token for each.
+    - A result counts only for the current token. A late or stale result after a relock, cancel or newer request is ignored.
+    - **A success that arrives while Tracker is in the background is never applied there.** It's applied on return only if the background period was under 60 seconds, which is the case when the OS prompt itself backgrounds the app. Otherwise it is discarded.
+    - A pending request is invalidated and dismissed with `cancelAuthenticate()` after 60 seconds or more in the background, or on relock.
+    - Old-Android recovery: "Cancel and try again" (or Cancel in Settings and onboarding) invalidates the token and cancels the native request before retrying. It is available while Unlock is disabled and never unlocks by itself.
+    - The flows don't wait on a native request that never returns, so they can't stay busy forever.
+  - **Settings:** device credential fallback is allowed (`disableDeviceFallback: false`) with `biometricsSecurityLevel: 'weak'` (D6). This works on every supported Android version, including PIN fallback on Android 9–10. The trade-off is that class 2 (weak) biometrics such as some face unlocks are accepted.
+  - **Saved value:** only `'0'` (or no row) means off (D12). `'1'` and any malformed value mean on. A malformed value isn't repaired or turned off.
+- **Native privacy (D5):**
+  - `preventScreenCaptureAsync` and `allowScreenCaptureAsync` with a dedicated key.
+  - While the saved setting is on, protection is applied at startup, before any prompt and before content is shown. The content is revealed only after protection is confirmed.
+  - If protection is lost while unlocked, Tracker locks (without an automatic prompt).
+  - Native privacy calls run in a strict queue, so a slow call can't finish after a newer one and override it.
+  - No screenshot-detection permission is requested at runtime.
+  - **The JavaScript cover is not evidence of recent-apps protection.** That relies on FLAG_SECURE and has to be checked on the owner's phone.
+- **Verification (2026-12-24 IST, this machine; Node and Jest, not Android):**
+  - **`npm test`:** 14/14 suites; 569 passed, 15 skipped (time-zone-specific tests, as before), 0 failed, 584 total.
+  - **New `appLock.test.ts`:** 40 tests:
+    - the 59,999, 60,000 and 60,001 ms boundaries; both clock anomalies; backwards, missing and non-finite readings;
+    - setting parsing (unset, 0, 1, malformed, several rows) and native error mapping;
+    - cold start on, off and on read failure; authentication never opening the error state; a retried read;
+    - success, failure and cancellation; success without confirmed protection staying locked;
+    - one attempt at a time; stale and repeated results; repeated lifecycle events;
+    - a success in the background (not applied; applied on a short return; discarded after 60 s); a pending attempt invalidated by a long background;
+    - lost protection locking; enable and disable phases; every message.
+  - **Coverage of `src/lib/appLock.ts`:** 97.22% of statements, 93.43% of branches, 100% of functions. Overall: 99.37% of statements.
+  - **Disposable-database gate harness (scratchpad):** 103/103 across 12 scenarios, each a separate process (a cold start).
+    - It runs the real `AppLockGate`, `OnboardingGate`, Settings screen, `useAppLock`, `useOnboarding`, `useCycleSettings`, repositories, migrations and seed under real React 19.3, with a renderer that records the tree and every committed frame.
+    - Stand-ins: expo-sqlite (node:sqlite, failure injection), expo-crypto, expo-router, React Native (AppState and host components), expo-local-authentication (one request at a time, `app_cancel`, cancel behaviour) and expo-screen-capture (the real wrapper's key handling; the flag is a variable). Not Android, not a real prompt, not FLAG_SECURE. All data is fictional.
+    - It covered:
+      - **Onboarding:** fresh-install Skip → Not now and Continue → Turn on (cancel, then success); no duplicate cycle history; the authentication options; cold start with the lock on.
+      - **Frames:** no committed frame, the first included, contained the app before authentication.
+      - **Unlocking:** protection on before the prompt; cancel, lockout, failure, no credential and a thrown error all staying locked, with no further automatic prompt; one prompt at a time.
+      - **Timing:** a cover under 60 s keeping the same mounted screen and its draft; 59,999 ms; 60,000 ms across repeated background events; exactly 60,000 ms; deep sleep; a clock moved back.
+      - **Background authentication:** a success in the background not applied, then applied on a short return; a pending prompt dismissed and its token invalidated after a long background; relock unmounting and remounting the app.
+      - **Recovery:** old-Android pending-request recovery, including a native request that never settles even after cancel (not left busy).
+      - **Protection:** a protection failure at cold start (no prompt until it succeeds).
+      - **Setting reads:** read failures with the lock on and off (no bypass, no prompt, retry applies the setting); a malformed value (locked, not repaired); an existing user; step 2 when the lock is already on.
+      - **Settings:** no credential; PIN-only accepted; a rapid second toggle ignored; cancel; a failed level check; a protection failure; a save failure with rollback; a save and rollback failure with "Allow screenshots again"; enabling interrupted by a long background; enable; disable cancelled; a disable save failure; Cancel during a prompt; protection-removal failure and retry.
+      - **Ordering:** a slow startup call finishing before a later one.
+      - No screenshot-permission requests and no React warnings.
+    - **Mutation check:** two deliberately broken copies were run in the scratchpad, never in the repository. Applying a background success at once failed 4 checks. Skipping the protection step before unlocking failed 2 checks, after the protection-failure scenario was added for it.
+  - **Regression:** the T6.1 hook harness (budgets and Home) passed 62/62 against this branch.
+  - **Static checks:** `npm run lint`, `npm run typecheck` and `npm run format:check` pass.
+  - **Expo:** `npx expo install --check`: dependencies up to date. `npx expo-doctor`: 20/20 checks passed.
+  - **Android export:** `npx expo export --platform android` (into the scratchpad) succeeded. The bundle contains the lock, onboarding and Settings texts, and no test modules.
+  - **Dependency audit:** `npm audit` before and after is identical: 28 advisories (24 moderate, 4 high, 0 critical), with no new and no resolved packages. The new modules add no advisories. The existing advisories remain open.
+  - **Whitespace:** `git diff --check` and per-file no-index checks of the new files are clean.
+  - **Problems found and fixed along the way (all in the harness, not the app):**
+    - an unawaited migration;
+    - two wrong test expectations: the button label after a new prompt, and the number of frames committed after unlocking.
+  - **Not done by Claude:** no native build, and no device or Expo Go run. Device checks were the owner's (below).
+- **Security limitations and remaining risks:**
+  - **Same as the phone's lock:** anyone who knows the phone's PIN, pattern or password, or whose class 2 biometric is enrolled, can unlock Tracker.
+  - **The database file isn't encrypted** (SQLCipher is deferred to v1.x, D13). The lock protects the screens only.
+  - **Recent-apps blanking, screenshot blocking and the prompt's behaviour are native and unverified here.** In Expo Go they apply to the Expo Go activity, and the prompt and recent-apps entry show Expo Go.
+    - The native flag isn't reapplied if Android recreates the activity in the same JavaScript runtime (the wrapper skips a repeated key).
+    - This activity-recreation limitation must be reviewed before release. Native APK verification is recorded for T9.2.
+  - **Library manifest permissions:** `expo-screen-capture`'s Android manifest declares screenshot-detection permissions: `READ_EXTERNAL_STORAGE` (Android 12 and below), `READ_MEDIA_IMAGES` (Android 13) and `DETECT_SCREEN_CAPTURE` (Android 14+). They would be merged into a native APK even though Tracker never requests or uses them. Blocking them (`android.blockedPermissions` in `app.json`) is outside the approved scope and is left for an owner decision in T9.2.
+  - **Before Android 11,** the PIN fallback may never return a result. Recovery is manual (Cancel and try again).
+  - **With no screen lock:** if the phone's screen lock is removed while app lock is on, Tracker stays locked until a screen lock is set again. There's no bypass and no recovery button by design.
+  - **If native protection can't be turned on,** Tracker stays locked with Try again.
+  - **Unsaved input** is lost after a relock past 60 seconds (D3).
+  - **A success in the background** is applied if the app returns within 60 seconds. That matches the accepted 60-second grace.
+  - **Hangs:** a hang inside a native privacy call itself isn't recoverable without restarting the app.
+  - **Clocks:** the two-clock rule is not tamper-proof.
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** the owner reported all 29 manual checks passed (0 failed, 0 skipped, no issues) and approved T7.1. These are the owner's reported results, not tests Claude performed:
+  - **A. Enable app lock (4/4):** the Settings App lock option; cancelling enabling leaves it off; successful authenticated enabling; the enabled preference, with continued access to the app.
+  - **B. Screen privacy (2/2):** screenshots blocked while enabled; financial information hidden in the Android recent-apps preview.
+  - **C. Cold start and authentication (4/4):** authentication required with no flash of financial content; cancelling leaves the app locked without prompt loops; Android back can't reveal protected content; successful biometric authentication.
+  - **D. Background timeout (6/6):** an unsaved amount entered in Add; the input kept after about 30 seconds in the background; authentication required after more than 60 seconds; the device credential fallback works; the unsaved input discarded after relocking, as approved (D3); a screen-off timeout requires authentication.
+  - **E. Disable app lock (6/6):** cancelling disabling leaves it on; successful authenticated disabling; screenshots restored; a reload with the lock off needs no authentication; rapid toggle attempts don't produce duplicate prompts; the enabled preference persists across reloads.
+  - **F. UI and regression (7/7):** light theme; dark theme; a large Android font size; Home and existing totals; Add and Transactions; Lending and balances; Budgets and Categories.
+  - **Total:** 29/29.
+- **Pending:**
+  - Fresh-install onboarding (step 2) on an actual device: covered only by the Node stand-ins so far.
+  - Native signed APK checks in T9.2, including a review of the unneeded screenshot-detection manifest permissions.
+  - Git commit, push, pull request and merge, by the owner.
+- **Architecture compliance:**
+  - screens → hooks → repositories; `src/lib/appLock.ts` is pure; only `app_lock_enabled` is stored;
+  - OS authentication only;
+  - no schema, migration or repository changes;
+  - Expo Go compatible with no native code added;
+  - `docs/ARCHITECTURE.md` and `CLAUDE.md` unchanged;
+  - no Git operations.
+
 ### T6.1 — Budgets screen + progress on Home
 
-- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("80% and 100% states appear at the right thresholds, based on net spend") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. **Pending:** the Git commit, push, pull request and merge, to be done by the owner.
+- **Status:** Implemented, verified, accepted by the owner, committed and merged. The Section 13 acceptance criterion ("80% and 100% states appear at the right thresholds, based on net spend") is met: by the Jest tests (529 passed, 15 skipped, 0 failed), by the disposable-database hook harness (62/62, Node stand-ins) and by the owner's Android verification below (13/13 passed).
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t6-1-budgets` (from `4ec40b4`)
 - **Files created:** `src/lib/budgetList.ts`, `src/hooks/useBudgets.ts`, `app/budgets.tsx`, `app/budget/[id].tsx`, `src/components/BudgetRow.tsx`, `__tests__/budgetList.test.ts`
@@ -95,7 +245,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   12. Light and dark themes, scrolling, keyboard and amount readability.
   13. Persistence after restarting the app.
 - **Final file scope (read-only `git status`, 2026-12-24 IST):** 6 files created, 3 modified, 0 deleted, as listed above; nothing staged. No dependency, schema or migration changes. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`) and `CLAUDE.md` (`aba2f7bd…08d44ef`) checksums are unchanged. No Git operations were run during T6.1; all of them, intent-to-add included, are the owner's.
-- **Git:** commit, push, pull request and merge are pending, to be done by the owner.
+- **Commit:** `d674a79` — `feat: add category budgets and cycle-based spending progress` (2026-12-24 17:44:30 IST; 9 files changed: 6 created, 3 modified, 0 deleted; 1,835 insertions, 4 deletions)
+- **Merge:** pull request #13, merge commit `827137d` (2026-12-24 17:46:15 IST), merged into `main`. Verified with read-only Git commands during T7.1: `827137d` has parents `4ec40b4` and `d674a79`, its tree is identical to `d674a79` (`e174d73`), and it is on `origin/main` as last fetched; the remote wasn't independently rechecked because SSH authentication isn't available in this shell.
 - **Architecture compliance:** screens → hooks → repositories; `src/lib` stays pure; money in integer paise through `money.ts`; cycles through `cycle.ts`; budget states only through `budget.ts`; soft-deleted rows excluded; UUIDs and timestamps by the existing repositories; no schema change; Expo Go compatible; no new dependency; no Git operations.
 - **Known issues and follow-ups:**
   - **Budgets use their current definitions across salary cycles; there is no budget history or rollover** (Section 7.5): editing a budget changes how past cycles look on Home, which says so.

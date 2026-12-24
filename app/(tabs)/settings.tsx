@@ -1,8 +1,10 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useRef } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
+import { CycleButton } from '../../src/components/CyclePreview';
+import { useAppLock } from '../../src/hooks/useAppLock';
 import { useCycleSettings } from '../../src/hooks/useCycleSettings';
 import { useTheme } from '../../src/hooks/useTheme';
 import { minTouchTarget, spacing } from '../../src/theme/spacing';
@@ -15,6 +17,12 @@ export default function SettingsScreen() {
   const navigating = useRef(false);
   // Reloaded on focus, so a change made on the Salary cycle screen shows.
   const { view, reload } = useCycleSettings();
+  // App lock (Section 10). Both directions need the phone's authentication;
+  // the switch shows only the saved state.
+  const lock = useAppLock();
+  const toggleLock = () => {
+    void (lock.enabled ? lock.disable() : lock.enable());
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -89,7 +97,65 @@ export default function SettingsScreen() {
           <Text style={[styles.rowLabel, { color: colors.text }]}>Budgets</Text>
           <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
         </Pressable>
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="App lock"
+          accessibilityHint={
+            lock.enabled
+              ? 'Asks for your phone’s authentication, then turns app lock off'
+              : 'Asks for your phone’s authentication, then turns app lock on'
+          }
+          accessibilityState={{ checked: lock.enabled, disabled: lock.busy }}
+          disabled={lock.busy}
+          onPress={toggleLock}
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons name="lock-closed-outline" size={22} color={colors.text} />
+          <View style={styles.rowText}>
+            <Text style={[styles.rowTitle, { color: colors.text }]}>
+              App lock
+            </Text>
+            <Text style={[styles.rowDetail, { color: colors.textMuted }]}>
+              Uses your phone’s fingerprint, face or screen lock, and asks again
+              after 60 seconds in the background. Screenshots and screen
+              recording are blocked while it’s on.
+            </Text>
+          </View>
+          <View
+            pointerEvents="none"
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
+          >
+            <Switch
+              value={lock.enabled}
+              disabled={lock.busy}
+              trackColor={{ false: colors.border, true: colors.accent }}
+            />
+          </View>
+        </Pressable>
       </View>
+      {lock.message !== null ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[styles.notice, { color: colors.text }]}
+        >
+          {lock.message}
+        </Text>
+      ) : null}
+      {lock.pending ? (
+        <CycleButton
+          label="Cancel"
+          accessibilityHint="Closes the waiting request. App lock stays as it is."
+          onPress={lock.cancelPending}
+        />
+      ) : null}
+      {lock.screenshotsStillBlocked && !lock.busy ? (
+        <CycleButton
+          label="Allow screenshots again"
+          onPress={lock.retryPrivacy}
+        />
+      ) : null}
       <Text style={[styles.message, { color: colors.textMuted }]}>
         More settings will appear here.
       </Text>
@@ -139,5 +205,8 @@ const styles = StyleSheet.create({
   message: {
     ...typography.body,
     textAlign: 'center',
+  },
+  notice: {
+    ...typography.body,
   },
 });

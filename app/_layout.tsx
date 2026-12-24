@@ -8,6 +8,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
+import { AppLockGate } from '../src/components/AppLock';
 import { OnboardingGate } from '../src/components/Onboarding';
 import { useDatabaseMigrations } from '../src/db/migrate';
 import { useTheme } from '../src/hooks/useTheme';
@@ -34,17 +35,19 @@ export default function RootLayout() {
   return (
     <ThemeProvider value={navigationTheme}>
       {databaseStatus === 'ready' ? (
-        // Gates in order: database (above), then onboarding (Section 9). The
-        // T7.1 app lock gate is to go before onboarding.
-        <OnboardingGate>
-          <Stack>
-            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen
-              name="add"
-              options={{ title: 'Add', presentation: 'modal' }}
-            />
-          </Stack>
-        </OnboardingGate>
+        // Gates in order: database (above), then the app lock (Section 10),
+        // then onboarding (Section 9). Nothing below renders while locked.
+        <AppLockGate>
+          <OnboardingGate>
+            <Stack>
+              <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+              <Stack.Screen
+                name="add"
+                options={{ title: 'Add', presentation: 'modal' }}
+              />
+            </Stack>
+          </OnboardingGate>
+        </AppLockGate>
       ) : (
         // Nothing else renders until the database is ready (Section 6.1).
         <View

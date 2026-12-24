@@ -6,7 +6,12 @@
 //   Retry, or continuing without setup for this runtime only. Continuing
 //   writes nothing, so the normal check runs again on the next cold launch.
 // - Skip writes only `onboarding_done` = '1'. Choosing a day is saved by
-//   useCycleSettings together with the flag; `finish` then opens the app.
+//   useCycleSettings together with the flag. Either way the optional app
+//   lock step ('lock') follows; `done` then opens the app.
+// - The lock step isn't saved: `onboarding_done` is already '1', so if the
+//   app closes during it, the next launch opens the app with the lock as it
+//   was (it is turned on only by a successful authentication there or in
+//   Settings). No other settings key is used.
 
 import { useCallback, useRef, useState } from 'react';
 
@@ -15,7 +20,7 @@ import {
   listAppSettings,
 } from '../db/repositories/settings';
 
-export type OnboardingStatus = 'needed' | 'done' | 'error';
+export type OnboardingStatus = 'needed' | 'lock' | 'done' | 'error';
 
 // Set by "Continue without setup"; a module variable lasts for the current
 // JavaScript runtime and is reset by a cold launch.
@@ -59,7 +64,7 @@ export function useOnboarding() {
     setBusy(true);
     try {
       completeOnboarding();
-      setStatus('done');
+      setStatus('lock');
       return 'ok';
     } catch {
       return 'failed';
@@ -71,8 +76,13 @@ export function useOnboarding() {
 
   // After useCycleSettings saved the day together with the flag.
   const finish = useCallback(() => {
+    setStatus('lock');
+  }, []);
+
+  // After the optional app lock step.
+  const done = useCallback(() => {
     setStatus('done');
   }, []);
 
-  return { status, busy, retry, continueWithoutSetup, skip, finish };
+  return { status, busy, retry, continueWithoutSetup, skip, finish, done };
 }
