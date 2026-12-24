@@ -2,7 +2,7 @@
 
 A minimalist, local-first Android app for tracking personal expenses, income and lending.
 
-> **Status: in development.** The data layer, first-launch onboarding, the salary cycle setting (Settings → Salary cycle), category management (Settings → Categories), quick add, the Transactions list (search, filters, editing, delete with undo, and refunds) the Home cycle summary, Lending (people, ledgers and balances), Budgets (Settings → Budgets, with progress on Home), the app lock (Settings → App lock, using the phone's fingerprint, face or screen lock), CSV and Excel export (Settings → Export), encrypted backup and restore (Settings → Backup now and Restore), import from the CSV template (Settings → Import from template, using `docs/templates/import-template.csv`), and the app icon, splash screen and About screen (Settings → About, with the version, license and source link) are built; the rest of Settings is still to come. See [Running the app](#running-the-app).
+> **Status: in development.** The data layer, first-launch onboarding, the salary cycle setting (Settings → Salary cycle), category management (Settings → Categories), quick add, the Transactions list (search, filters, editing, delete with undo, and refunds) the Home cycle summary, Lending (people, ledgers and balances), Budgets (Settings → Budgets, with progress on Home), the app lock (Settings → App lock, using the phone's fingerprint, face or screen lock), CSV and Excel export (Settings → Export), encrypted backup and restore (Settings → Backup now and Restore), import from the CSV template (Settings → Import from template, using `docs/templates/import-template.csv`), the app icon, splash screen and About screen (Settings → About, with the version, license and source link), and a signed Android release workflow for GitHub Releases (see [docs/RELEASING.md](docs/RELEASING.md); not yet run) are built; the rest of Settings is still to come. See [Running the app](#running-the-app).
 
 ## What it is
 
@@ -115,6 +115,10 @@ Open **Expo Go** on the phone, tap **Scan QR code**, and scan the QR code shown 
 | `npm run db:generate` | Generates a database migration from `src/db/schema.ts` (drizzle-kit) |
 
 Documentation (`docs/` and `*.md`) is excluded from Prettier.
+
+## Releases
+
+Android APKs are built, signed and published by GitHub Actions when a `vMAJOR.MINOR.PATCH` tag is pushed. How to set up signing, release, install and update: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Contributing
 
