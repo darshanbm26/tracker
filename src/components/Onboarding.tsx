@@ -4,14 +4,16 @@
 // modal appears first. There is no onboarding route: Android back here
 // leaves the app without saving.
 //
-// Section 9 lists two steps; this is the first (the cycle start day). The
-// optional app-lock step is deferred to T7.1, where the lock is built, so
-// nothing here mentions or writes `app_lock_enabled`.
+// Section 9 lists two steps: the cycle start day, then optionally the app
+// lock (T7.1). Continue and Skip on the first step both lead to the second.
+// Turning the lock on there uses the same authenticated flow as Settings;
+// Not now writes nothing and never turns an enabled lock off.
 
 import { useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useAppLock } from '../hooks/useAppLock';
 import { useCycleSettings } from '../hooks/useCycleSettings';
 import { useOnboarding } from '../hooks/useOnboarding';
 import { useTheme } from '../hooks/useTheme';
@@ -33,6 +35,9 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
 
   if (onboarding.status === 'done') {
     return children;
+  }
+  if (onboarding.status === 'lock') {
+    return <LockStep onDone={onboarding.done} />;
   }
   if (onboarding.status === 'error') {
     return (
@@ -128,10 +133,67 @@ function Setup({ skipBusy, onSkip, onFinish }: SetupProps) {
       />
       <CycleButton
         label="Skip"
-        accessibilityHint="Keeps the current cycle and opens the app"
+        accessibilityHint="Keeps the current cycle and goes to the next step"
         disabled={busy}
         onPress={skip}
       />
+    </Screen>
+  );
+}
+
+// Step 2: optional app lock.
+function LockStep({ onDone }: { onDone: () => void }) {
+  const lock = useAppLock();
+
+  const turnOn = () => {
+    void lock.enable().then((enabled) => {
+      if (enabled) {
+        onDone();
+      }
+    });
+  };
+
+  return (
+    <Screen>
+      <Title>Lock Tracker?</Title>
+      <Body>
+        App lock asks for your fingerprint, face or your phone’s screen lock
+        (PIN, pattern or password) when you open Tracker, and again after 60
+        seconds in the background.
+      </Body>
+      <Body muted>
+        While it’s on, screenshots and screen recording of Tracker are blocked.
+        You can change this later in Settings.
+      </Body>
+      {lock.message !== null ? <Body>{lock.message}</Body> : null}
+      {lock.enabled ? (
+        <>
+          <Body>App lock is on.</Body>
+          <CycleButton label="Continue" primary onPress={onDone} />
+        </>
+      ) : (
+        <>
+          <CycleButton
+            label="Turn on app lock"
+            primary
+            disabled={lock.busy}
+            onPress={turnOn}
+          />
+          <CycleButton
+            label="Not now"
+            accessibilityHint="Opens the app with app lock off"
+            disabled={lock.busy}
+            onPress={onDone}
+          />
+        </>
+      )}
+      {lock.pending ? (
+        <CycleButton
+          label="Cancel"
+          accessibilityHint="Closes the waiting request. App lock stays off."
+          onPress={lock.cancelPending}
+        />
+      ) : null}
     </Screen>
   );
 }
