@@ -23,7 +23,7 @@ export default function SettingsScreen() {
     }, [reload]),
   );
 
-  const open = (path: '/categories' | '/cycle') => {
+  const open = (path: '/budgets' | '/categories' | '/cycle') => {
     if (navigating.current) {
       return;
     }
@@ -75,6 +75,18 @@ export default function SettingsScreen() {
           <Text style={[styles.rowLabel, { color: colors.text }]}>
             Categories
           </Text>
+          <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
+        </Pressable>
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Budgets"
+          accessibilityHint="Opens budgets for spending categories"
+          onPress={() => open('/budgets')}
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons name="wallet-outline" size={22} color={colors.text} />
+          <Text style={[styles.rowLabel, { color: colors.text }]}>Budgets</Text>
           <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
         </Pressable>
       </View>

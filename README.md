@@ -2,7 +2,7 @@
 
 A minimalist, local-first Android app for tracking personal expenses, income and lending.
 
-> **Status: in development.** The data layer, first-launch onboarding, the salary cycle setting (Settings → Salary cycle), category management (Settings → Categories), quick add, the Transactions list (search, filters, editing, delete with undo, and refunds) the Home cycle summary and Lending (people, ledgers and balances) are built; Budgets and the rest of Settings are still placeholders. See [Running the app](#running-the-app).
+> **Status: in development.** The data layer, first-launch onboarding, the salary cycle setting (Settings → Salary cycle), category management (Settings → Categories), quick add, the Transactions list (search, filters, editing, delete with undo, and refunds) the Home cycle summary, Lending (people, ledgers and balances) and Budgets (Settings → Budgets, with progress on Home) are built; the rest of Settings is still to come. See [Running the app](#running-the-app).
 
 ## What it is
 
