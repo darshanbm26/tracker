@@ -31,7 +31,7 @@ export default function SettingsScreen() {
     }, [reload]),
   );
 
-  const open = (path: '/budgets' | '/categories' | '/cycle') => {
+  const open = (path: '/budgets' | '/categories' | '/cycle' | '/export') => {
     if (navigating.current) {
       return;
     }
@@ -133,6 +133,18 @@ export default function SettingsScreen() {
               trackColor={{ false: colors.border, true: colors.accent }}
             />
           </View>
+        </Pressable>
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Export"
+          accessibilityHint="Opens CSV and Excel export"
+          onPress={() => open('/export')}
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons name="share-outline" size={22} color={colors.text} />
+          <Text style={[styles.rowLabel, { color: colors.text }]}>Export</Text>
+          <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
         </Pressable>
       </View>
       {lock.message !== null ? (

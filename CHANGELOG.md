@@ -8,9 +8,93 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T8.1 — CSV + XLSX export
+
+- **Status:** Implemented, verified and accepted by the owner, with one deferred compatibility issue (T8.1-F1, below). Verified by the automated checks below (Node and Jest, not Android) and by the owner's Android verification in Expo Go (30 checks: 29 passed, 1 passed with a known compatibility issue, no functional blockers). **Pending:** the Git commit, push, pull request and merge, by the owner. Section 13 defines T8.1 as "CSV + XLSX export via the share sheet, with a warning"; M8's acceptance line covers backup, restore and import (T8.2, T8.3), not export. Files were read back with SheetJS in tests, not opened in a spreadsheet app.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t8-1-export` (from `c0a7a9e`)
+- **Files created:** `src/lib/export.ts`, `src/lib/csv.ts`, `src/lib/xlsx.ts`, `src/hooks/useExport.ts`, `app/export.tsx`, `__tests__/export.test.ts`, `__tests__/csv.test.ts`, `__tests__/xlsx.test.ts`
+- **Files modified:**
+  - `src/lib/money.ts`: `formatPaiseDecimal` added; existing functions unchanged;
+  - `__tests__/money.test.ts`: its tests;
+  - `app/(tabs)/settings.tsx`: an Export row after App lock;
+  - `package.json` and `package-lock.json`: three dependencies;
+  - `CHANGELOG.md`: this entry, plus the T7.1 commit and merge details;
+  - `README.md`: the status line only.
+- **Files deleted:** none.
+- **Unchanged:** `app.json`; the repositories, schema, migrations and seed; the app lock; Home, Transactions, Lending, Categories and Budgets; `docs/ARCHITECTURE.md`; `CLAUDE.md`.
+- **Dependencies** (no force, overrides, legacy peer resolution or audit fixes):
+  - **`expo-file-system` ~58.0.18** and **`expo-sharing` ~58.0.25** (`npx expo install`; both bundled in Expo Go for SDK 58). `expo-file-system` 58.0.18 was already installed as a nested dependency of `expo`; the lock file now hoists the same version to the top level.
+  - **`xlsx` (SheetJS Community Edition) 0.20.3** from the SheetJS CDN tarball, `https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz` (D1), not the outdated npm-registry release. Apache-2.0, no dependencies. Lock-file integrity `sha512-oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA==`, matching the tarball inspected in Stage 1. 0.20.3 includes the fixes for CVE-2023-30533 (0.19.3) and CVE-2024-22363 (0.20.2). The app imports only the mini build, `xlsx/dist/xlsx.mini.min` (D2); the Android bundle doesn't contain the full build.
+  - **`app.json`:** `npx expo install` added `expo-sharing` to `plugins`. That plugin only configures sharing *into* Tracker (a share extension, off by default) and isn't needed to share out, so the entry was removed again. `app.json` is byte-identical to `c0a7a9e`.
+  - `package-lock.json`: three top-level packages added (`expo-file-system`, `expo-sharing`, `xlsx`), the nested `expo/node_modules/expo-file-system` removed (the same version, hoisted); no other version changes.
+- **Changes:**
+  - **Settings → Export** (D4) opens `/export`. Defaults: CSV and the current salary cycle.
+  - **Export screen:** format (CSV or Excel (.xlsx)); period (current cycle, a cycle chosen with the Home-style navigator, an inclusive date range with date pickers, or everything); the period, format and transaction count; a note that exports are reports, not full backups (refund links and times of day aren't included, and lending isn't exported). Export is disabled for an empty period (D11) or an invalid range.
+  - **Privacy confirmation (D14):** Export first shows, in the screen, "This file isn't encrypted. It contains your transactions and notes. Anyone who gets it can read it. Only share it with apps and people you trust." with the period and count, and Share file and Cancel. Nothing is read, written or shared before Share file; Cancel does nothing. No extra authentication beyond the app lock.
+  - **On Share file:** the repositories are read again. If the period's key, label or transaction count, or the format, differs from what was confirmed (for example a new transaction, or the current cycle ended), nothing is written: the preview refreshes and the user is asked to confirm again. The same snapshot then produces the CSV, or both workbook sheets.
+  - **Rows (D5–D7):** live transactions only, oldest first (occurred time, then created time, then id); Section 11 columns `date,type,amount_rupees,category,payment_mode,note`; local `YYYY-MM-DD` dates (the time of day isn't exported); positive amounts with two decimals and no symbol or grouping, from integer paise through `formatPaiseDecimal` (D3); the stored type, so a refund is a `credit` in its category with no link. Archived categories export by name. **A transaction whose category can't be found stops the export (D15):** no file is written and no substitute name is used. Lending is never included.
+  - **CSV (D8, D9):** UTF-8 with a byte-order mark; CRLF after every record; RFC 4180 quoting (comma, quote, CR, LF, or leading or trailing whitespace). **Formula guard** on category names and notes: one apostrophe is added when the text, after leading spaces, invisible format characters and apostrophes, starts with `=`, `+`, `-` or `@`, their full-width or small forms, the minus sign U+2212, a C0 or C1 control character (tab, CR and LF included), or U+2028/U+2029. **Convention recorded for T8.3:** a field was guarded exactly when it starts with an apostrophe and the rest would be guarded by the same rule; removing that one apostrophe restores it. No import or decoding was implemented.
+  - **XLSX (D10, D12):** exactly two sheets.
+    - **Summary:** Period, Transactions (count), Exported (local date and time); Credits (excluding refunds), Debits (net of refunds), Net; a table `category,income_rupees,debits_rupees,refunds_rupees,net_spend_rupees` (by net spend, then income); a note that lending isn't included and linked refunds reduce spending. Totals come from `summarizeSpending` and are cross-checked per category. Categories with the same name stay separate rows, labelled with their type and, if needed, a number.
+    - **Transactions:** the six columns, with real date cells (`yyyy-mm-dd`), numeric amounts (`0.00`), and all text as string cells. No formulas, macros or styles.
+    - Amounts above 9,999,999,999,999.99 rupees (15 significant digits) are refused rather than rounded.
+  - **Files and sharing (D13):** written to a private `tracker-exports` folder in the app's cache, named `tracker-<period>-<YYYYMMDD-HHmmss>[-n].<csv|xlsx>`, then shared with `expo-sharing` (`text/csv` or the XLSX MIME type). Failures (sharing unavailable, create or write failure, share sheet failing to open) leave no file behind and are shown in the screen.
+  - **Cleanup:** best effort and age-based. When the screen opens and before each new file, Tracker deletes its own export files that are 24 hours old or more, except a file whose share sheet is still open. A file isn't deleted when the share sheet closes, so the receiving app has time to read it. Cleanup errors are ignored.
+  - **Lifecycle:** each export has a token. Leaving the foreground while the file is being prepared stops the export (the file, if written, is removed; nothing is shared) and says so. The foreground state is checked again just before sharing. Leaving the screen or a relock unmounts it and ignores any late result. An open share sheet is left alone when it backgrounds the app, and the share sheet is never reopened automatically after unlocking. The app lock implementation is unchanged.
+  - **After the share sheet closes**, the screen says Tracker can't tell whether the file was sent or saved.
+- **Verification (2026-12-24 IST, this machine; Node and Jest, not Android):**
+  - **`npm test`:** 17/17 suites; 716 passed, 15 skipped (time-zone-specific tests, as before), 0 failed, 731 total. Coverage (written to the scratchpad): `csv.ts` and `money.ts` 100%; `export.ts` 97.91% of statements, 89.23% of branches; `xlsx.ts` 97.56% of statements, 90% of branches; all files 99.16% of statements. The uncovered lines are defensive cross-checks that shouldn't be reachable.
+  - **New tests:**
+    - `csv.test.ts`: quoting, BOM, CRLF, Unicode; every guard trigger; the skipped leading characters; fields left unchanged; the T8.3 convention.
+    - `export.test.ts`: the four periods; historical start days; day 31 in a leap February; inclusive and single-day ranges; future-dated rows; invalid ranges; ordering; the exact CSV text; refunds; archived and missing categories; summaries against hand calculations; same-name categories; overflow; file names; cleanup selection.
+    - `xlsx.test.ts`: workbooks built with the mini build and read back with the full build: sheet names, cell types and formats, date serials, no formulas, Summary values, the empty workbook, the precision limit.
+    - `money.test.ts`: `formatPaiseDecimal` (ASCII minus, no symbol or grouping, round trip, invalid values, `formatPaise` unchanged).
+  - **Time zones:** the four focused suites passed 245/245 each with `TZ` set to UTC, Asia/Kolkata and America/New_York.
+  - **Disposable-database harness (scratchpad):** 88/88 across 13 scenarios, each a separate process. It runs the real Export screen, `useExport`, Settings screen, `AppLockGate`, `OnboardingGate`, repositories, migrations, seed and the export, CSV and XLSX code (SheetJS mini build) under real React 19.3. Stand-ins: expo-sqlite (node:sqlite, failure injection), expo-crypto, expo-router, React Native, expo-local-authentication, expo-screen-capture, expo-file-system (a scratchpad folder, failure injection), expo-sharing (one share at a time) and the date picker. Not Android, not the real share sheet or FileProvider. All data is fictional. It covered:
+    - the defaults, the exact warning, Cancel writing nothing, a double tap sharing once, the exact shared CSV, the share sheet state, the closed message, the file kept, a second export in the same second;
+    - an XLSX export read back (sheets, totals with a refund, formats, text cells, no formulas);
+    - a new transaction, and the end of the cycle, after confirming (nothing exported; confirm again);
+    - sharing unavailable or failing, create, write and read failures, a missing category, a read failure on opening;
+    - cycle navigation and date ranges (reversed and inclusive);
+    - leaving the foreground during preparation and during the write, a missed AppState event, leaving the screen, a relock while the share sheet is open (late result ignored; not reopened after unlocking);
+    - age-based cleanup (24-hour boundary, other files kept, the active export protected, list and delete failures ignored);
+    - an empty period; the Settings row;
+    - no notes, amounts or paths in the console output.
+    - **Mutation check** (broken copies in the scratchpad only): removing the in-use protection, the re-read check, the final foreground check or the formula guard, or deleting the file when the share sheet closes, each failed 1–3 checks. The foreground check survived at first; the missed-event scenario was added for it.
+  - **Regression:** the T7.1 gate harness passed 103/103 and the T6.1 hook harness 62/62 against this branch.
+  - **Static checks:** `npm run lint`, `npm run typecheck` and `npm run format:check` pass.
+  - **Expo:** `npx expo install --check`: dependencies up to date. `npx expo-doctor`: 20/20 checks passed.
+  - **Android export:** `npx expo export --platform android` (into the scratchpad) succeeded; the bundle contains the export screen's texts and no test modules.
+  - **Dependency audit:** before installing, `npm audit` reported 29 advisories (24 moderate, 5 high, 0 critical). The one more than T7.1 recorded is a `jest-expo` advisory (high, through `jest-environment-jsdom`) that the advisory database added before this task's changes; its only fix is a major downgrade, which wasn't done. After installing: the same 29, with no new and no resolved packages, and none for `xlsx`, `expo-file-system` or `expo-sharing`. The existing advisories remain open.
+  - **Whitespace:** `git diff --check` and per-file no-index checks of the new files are clean.
+  - **Not done by Claude:** no native build, no device or Expo Go run, and no file opened in Google Sheets or Excel.
+- **Known limitations:**
+  - **Exports are reports, not backups:** refund links and the time of day aren't kept, so a file can't restore the data exactly (backups are T8.2).
+  - **Files aren't encrypted.** Tracker can't revoke or delete a file already handed to another app.
+  - **Closing the share sheet doesn't say whether anything was sent or saved.**
+  - **Cache cleanup is best effort:** files stay until Tracker's next cleanup after 24 hours, or until Android clears the cache.
+  - **The formula guard lowers the risk in common spreadsheet apps; it isn't a guarantee for every program.** An apostrophe shows in apps that don't treat it as a text marker.
+  - **The re-read check compares the period and the transaction count:** an edit to an existing row in the period between confirming and sharing is exported as it is now, without a second confirmation.
+  - **CSV amounts are plain decimals;** a spreadsheet's locale settings may change how they're parsed.
+  - **Checked only in Expo Go on the owner's phone** (below): the share sheet, the receiving apps and opening the files. The native signed APK, including its FileProvider, is still to be checked in T9.2.
+  - **CSV header encoding (T8.1-F1, deferred):** see below.
+- **For T9.2:** `expo-file-system`'s Android manifest declares `INTERNET` and `READ_EXTERNAL_STORAGE`/`WRITE_EXTERNAL_STORAGE` (Android 12 and below), and `expo-sharing` adds a FileProvider and a `<queries>` entry for `SEND`. Review them with the other manifest permissions, and test sharing on the signed APK.
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** the owner reported 30 manual checks: 29 passed without issues and 1 passed with a known compatibility issue (T8.1-F1); no functional blockers. The owner verified CSV and XLSX exports, period selection, financial totals, refund handling, lending exclusion, the privacy confirmation, Android sharing, app lock integration, themes and existing functionality, and approved T8.1 with the fix deferred. These are the owner's reported results, not tests Claude performed.
+- **T8.1-F1 — CSV header encoding (deferred to T8.2, owner-approved):**
+  - **Observed:** in the owner's Android spreadsheet app, the first CSV header appears as `ï»¿date` instead of `date`. The transaction dates appear correct.
+  - **Likely cause (not yet confirmed):** that app doesn't interpret the UTF-8 byte-order mark (D9) as one; `ï»¿` is how the BOM's three bytes look when read as a single-byte encoding. This was observed in one app; it isn't known to affect all spreadsheet apps.
+  - **Plan:** investigate and correct it during T8.2 under a narrowly approved scope exception. Evaluate BOM-free UTF-8 and compatibility with the spreadsheet apps that matter before choosing the correction. The fix must keep the exact six-column header, Kannada and other Unicode text, CSV quoting and escaping, the formula guard, monetary precision, and compatibility with T8.3 import.
+  - **Not implemented in T8.1.** The CSV serializer is unchanged.
+- **Pending:**
+  - T8.1-F1, in T8.2 (above).
+  - Git commit, push, pull request and merge, by the owner.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 8 files created, 7 modified, 0 deleted, as listed above; nothing staged. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`), `CLAUDE.md` (`aba2f7bd…08d44ef`) and `app.json` (`68df1cc2…bcf3077`) checksums are unchanged. No Git operations were run during T8.1.
+- **Architecture compliance:** screens → hooks → repositories; `src/lib` stays pure; money in integer paise through `money.ts`; cycles through `cycle.ts`; refund-aware totals through `summarizeSpending`; no schema, migration or repository changes; Expo Go compatible; `docs/ARCHITECTURE.md` and `CLAUDE.md` unchanged; no Git operations.
+
 ### T7.1 — Biometric/PIN gate
 
-- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("with the lock on, the app content isn't visible before authentication (including in the Android recent-apps preview where possible)") is satisfied in the tested environment, Expo Go on the owner's Android phone: by the automated checks below and by the owner's Android verification (29/29 passed). **Pending:** the Git commit, push, pull request and merge, to be done by the owner. The limitations below still apply; the owner's passing tests don't remove them.
+- **Status:** Implemented, verified, accepted by the owner, committed and merged. The Section 13 acceptance criterion ("with the lock on, the app content isn't visible before authentication (including in the Android recent-apps preview where possible)") is satisfied in the tested environment, Expo Go on the owner's Android phone: by the automated checks below and by the owner's Android verification (29/29 passed). The limitations below still apply; the owner's passing tests don't remove them.
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t7-1-app-lock` (from `827137d`)
 - **Files created:** `src/lib/appLock.ts`, `src/hooks/useAppLock.ts`, `src/components/AppLock.tsx`, `__tests__/appLock.test.ts`
@@ -149,7 +233,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 - **Pending:**
   - Fresh-install onboarding (step 2) on an actual device: covered only by the Node stand-ins so far.
   - Native signed APK checks in T9.2, including a review of the unneeded screenshot-detection manifest permissions.
-  - Git commit, push, pull request and merge, by the owner.
+- **Commit:** `b07a99d` — `feat: add biometric app lock and background authentication gate` (2026-12-24 18:54:22 IST; parent `827137d`; 12 files changed: 4 created, 8 modified, 0 deleted; 1,923 insertions, 23 deletions)
+- **Merge:** pull request #14, merge commit `c0a7a9e` (2026-12-24 18:55:11 IST), merged into `main`. Verified with read-only Git commands during T8.1: `c0a7a9e` has parents `827137d` and `b07a99d`, its tree is identical to `b07a99d` (`852435a`), and it is on `origin/main` as last fetched; the remote wasn't independently rechecked because SSH authentication isn't available in this shell.
 - **Architecture compliance:**
   - screens → hooks → repositories; `src/lib/appLock.ts` is pure; only `app_lock_enabled` is stored;
   - OS authentication only;
