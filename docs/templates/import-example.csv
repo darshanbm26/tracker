@@ -1,0 +1,11 @@
+date,type,amount_rupees,category,payment_mode,note
+2025-01-01,credit,25000.00,Salary,bank,Example salary (fictional)
+2025-01-02,debit,45.50,Food – daily,upi,"Tea, biscuits (example)"
+2025-01-02,debit,45.50,Food – daily,upi,"Tea, biscuits (example)"
+2025-01-03,debit,1200,Groceries,cash,"Weekly vegetables (example)
+and fruit"
+2025-01-04,debit,350.75,Books (example),card,"A ""sample"" notebook"
+2025-01-05,debit,80.00,Travel,upi,ಬಸ್ ಟಿಕೆಟ್ (ಉದಾಹರಣೆ)
+2025-01-06,credit,150.00,Cashback,upi,'=example guarded note
+2025-01-07,debit,99.00,Other,other,
+2025-01-08,credit,500.00,Gift (example),cash,Example gift (fictional)

@@ -8,9 +8,176 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T8.3 — Import from template
+
+- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android) and by the owner's Android testing in Expo Go (all 35 checklist items passed, below), and accepted by the owner. Section 13's M8 line for this task ("importing the template file creates the expected rows") is met: by the disposable-database harness with the fictional example file, and by the owner's import of that file on Android. **Pending:** the Git commit, push, pull request and merge, by the owner.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t8-3-csv-import` (from `3ef6169`)
+- **Files created:**
+  - `docs/templates/import-template.csv`: the header only.
+  - `docs/templates/import-example.csv`: 9 clearly fictional rows on fixed 2025 dates.
+  - `src/lib/csvImport.ts`, `src/db/repositories/import.ts`, `src/hooks/useImport.ts`, `app/import.tsx`, `__tests__/csvImport.test.ts`
+- **Files modified:**
+  - `src/lib/csv.ts`: `parseCsv` (a strict RFC 4180 parser) and `unguardFormula`. The exporter and its output are unchanged.
+  - `__tests__/csv.test.ts`: parser and `unguardFormula` tests.
+  - `app/(tabs)/settings.tsx`: an **Import from template** row after Restore.
+  - `CHANGELOG.md`, `README.md` (status line only)
+- **Files deleted:** none. **Dependencies:** none added.
+- **Unchanged:** the schema, the migrations, `backupRead.ts`, the existing repositories, the app lock, `docs/ARCHITECTURE.md`, `CLAUDE.md` and `app.json`.
+- **The flow (Settings → Import from template):**
+  1. **Explanation:** the screen explains the format and its limits, with the backup-and-restore advice and the PIN and card-number hint.
+  2. **Choosing:** the picker opens for any file type, one file, with `copyToCacheDirectory: false`. The chosen `content://` file is opened read-only and read through the T8.2 bounded reader, unchanged, with a 4 MiB limit. A provider that only offers a stream gets the download-first message. The chosen file is never written, moved or deleted.
+  3. **Checking:** strict UTF-8, the header and every row are checked, and the categories are matched.
+  4. **Preview:**
+     - the transaction count;
+     - credit and debit counts and totals, and net;
+     - the date range;
+     - new categories and their types;
+     - archived categories that would be used;
+     - skipped blank rows;
+     - possible duplicates;
+     - rows repeated within the file;
+     - errors with their line, column and reason.
+     Nothing is written before the confirmation.
+  5. **Import:** one atomic write after the confirmation. The screen then shows the actual numbers of imported transactions and created categories, with **Go to Home**.
+- **Decisions (owner-approved, Stage 1 D1–D20 with the Stage 2 clarifications):**
+  - **File format:**
+    - **Parser (D2):** fields are separated by commas, and records end with CRLF or LF. Quoted fields keep commas, line breaks and doubled quotes exactly.
+    - **Malformed quoting is a file error:** a quote inside an unquoted field, text after a closing quote, an unterminated quote, or a lone CR. The error shows the physical line.
+    - **Text** isn't trimmed by the parser. Line numbers are the physical line each record starts on.
+    - **Header and encoding (D6):** strict UTF-8. One leading byte-order mark is allowed. A NUL character is refused. The first line must be exactly `date,type,amount_rupees,category,payment_mode,note`.
+    - **Blank rows:** empty lines, and records of six empty or whitespace-only fields, are skipped and counted. Every other record must have exactly six fields; any other count is a row error. Nothing else is skipped.
+  - **Limits (D4):**
+    - 4 MiB per file, enforced by the bounded read, so a larger file is never read.
+    - 10,000 data records. The parser enforces this while parsing: it stops at the next record, and blank-looking and malformed records count too. It keeps at most six fields per record, so very wide rows can't use extra memory.
+    - At most 50 errors are shown, followed by an accurate count of the rest.
+  - **Fields (D7–D9):**
+    - **Date:** `YYYY-MM-DD`, a real local date, from 2 Jan 1970 to tomorrow (`checkTransactionDate`).
+    - **Type and payment mode:** `credit`/`debit` and `upi`/`cash`/`card`/`bank`/`other`, ignoring ASCII case, and both required. There is no default payment mode.
+    - **Amount:** `checkAmount` (integer paise, at most ₹1 crore, a comma explained, no floating point).
+    - **Category:** 1–30 code points.
+    - **Note:** at most 200 code points; an empty note is stored as null.
+    - Values are trimmed, as the Add form stores them.
+  - **Timestamps (D7):** the CSV has no time of day, so each row is stored at local noon on its date, plus *k* ms for the *k*-th row with that date in the file. This keeps the file's order. Every timestamp is checked to fall on its own local date; any that doesn't is a row error. Dates are checked again at confirmation against the clock at that moment.
+  - **Categories (D10–D11):**
+    - **Matching:** among live categories (archived ones included, deleted ones ignored), the row's own type comes first, then `both`. Names ignore ASCII case, like the database index. The matching doesn't depend on the order of the rows.
+    - **Archived categories** are matched and listed in the preview. They stay archived: existing categories are never unarchived, renamed, retyped or otherwise changed.
+    - **Incompatible names:** a name that exists only with the other single type is a row error. An exported refund (a credit in a debit-only category) looks like this, and isn't reinterpreted.
+    - **New categories:**
+      - **Type and naming:** unknown names become new categories of the row's type. One name used by credit and debit rows becomes two categories.
+      - **Order:** first appearance in the file.
+      - **Look:** palette colours in rotation, and the `pricetag-outline` icon (the same default as the new-category screen).
+      - **Sort order:** appended after every live category, and checked as a non-negative safe integer.
+  - **Errors (D13):** any error blocks the whole import. The preview's totals then cover only the rows without errors, and say so.
+  - **Duplicates (D15):**
+    - **Possible duplicates:** rows matching a live transaction one-for-one on local date, type, amount, category, payment mode and note are counted. The confirmation says importing adds them again.
+    - **Repeated rows** within the file are counted as information.
+    - **Nothing is ever skipped**, so legitimate identical transactions are kept.
+  - **Formula guard (D17, Stage 2 §8):**
+    - An option, off by default, removes the apostrophe Tracker's CSV export adds. It applies to the category and note only, and only where the rest of the field would itself be guarded (`unguardFormula`, which undoes `guardFormula` exactly).
+    - The screen says to use it only for files exported from Tracker, because it also removes such an apostrophe typed by hand.
+    - Changing the option rebuilds the preview, which then needs a new confirmation.
+    - Tracker never evaluates imported text.
+  - **Refunds and times (D18):** import never creates refunds or links: every credit is ordinary income. A refund exported in a `both` or credit category can't be recognised from the six columns. Before the confirmation, the screen says CSV files don't keep refund links or times of day, and recommends Backup and Restore for a complete copy. CSV import isn't a lossless round trip.
+  - **Atomic write (D14), `importTransactions`:** one BEGIN IMMEDIATE transaction.
+    1. Read the live categories and transactions again and rebuild the plan with them and the clock now.
+    2. If the plan has errors, or its fingerprint differs from the preview's, write nothing. The fingerprint covers category matches (ids, types and archived flags), new categories, totals, duplicates and repeated rows. The hook then shows a fresh preview, which needs a new confirmation.
+    3. Check that the totals of all live transactions stay safe integers.
+    4. Insert the new categories, then the transactions, 50 rows per statement, with the shared validators and the category compatibility rule. Every transaction has `linked_transaction_id` and `deleted_at` set to null, a UUID, and `created_at` = `updated_at` = the confirmation time.
+    5. Before the commit: no broken reference (`PRAGMA foreign_key_check`), and exactly the expected new live rows.
+    - Any error rolls everything back, new categories included. Nothing is deleted, and no existing row is changed.
+  - **Lifecycle (D16):**
+    - **Guards:** a run token, a mounted check and phase guards.
+    - **Allowed:** the picker's own background transition.
+    - **Discarded:** after the file is chosen, leaving the foreground while reading or on the preview discards everything ("Import stopped… Nothing was imported."). So do leaving the screen and a relock.
+    - **Stale results:** a picker or read result that arrives after the run ended is ignored, and its bytes are cleared.
+    - **Import runs** once, only from the current preview, while mounted and in the foreground.
+    - **Messages are accurate:** success appears only after the commit, and "Nothing was imported" only after a rollback.
+  - **Privacy (D19):** nothing from the file, and no path, URI or native error, is logged. The read bytes are cleared after decoding; the decoded text, a JavaScript string, can't be.
+  - **Excel migration script (D20):** deferred until the owner provides the workbook's structure, or a fictional sample, and approves the work separately.
+- **Verification actually performed (2026-12-24 IST, final run after the implementation):**
+  - **`npm test` (Jest):** 21/21 suites; 1,061 passed, 17 skipped (time-zone-specific), 0 failed, 1,078 total. Coverage (written to the scratchpad):
+    - `csv.ts` 100%;
+    - `csvImport.ts` 99.06% of statements, 97.63% of branches. The two uncovered lines are defensive: a timestamp that isn't on its own date, which no real time zone produces.
+    - all files 98.97% of statements, 96.01% of branches.
+  - **New tests:**
+    - **`csv.test.ts` (33 new):**
+      - CRLF and LF; quoted commas, doubled quotes and multiline fields; Unicode;
+      - a round trip with `toCsv`; physical line numbers;
+      - empty lines versus records of spaces;
+      - every malformed-quoting case with its line;
+      - the field and record limits;
+      - `unguardFormula(guardFormula(x)) === x`, and literal apostrophes kept.
+    - **`csvImport.test.ts` (110):**
+      - **Encoding and file errors:** BOM and no BOM, invalid UTF-8, NUL, header variants, blank-row rules, and the row limit (blank and malformed records count, the parser stops early, very wide rows are bounded);
+      - **Fields:** every amount, date, type, payment mode, category and note rule, with Kannada and emoji;
+      - **The apostrophe option;**
+      - **Timestamps:** every day of 2026, the Pacific/Apia skipped day, and São Paulo's skipped midnight;
+      - **Categories:** matching and creation, archived categories, incompatible names and refund-like rows;
+      - **The plan:** exact paise totals at the maximum file size; duplicates and repeated rows; the fingerprint; error order;
+      - **Round trip:** export → import, apart from the documented limits;
+      - **Messages and limits.**
+  - **Time zones:** the `csv` and `csvImport` suites passed 215/215 each in UTC, Asia/Kolkata, America/New_York and America/Nuuk (2 zone-specific tests skipped), and in America/Sao_Paulo and Pacific/Apia (1 skipped). Each zone-specific test ran in its own zone.
+  - **Disposable-database harness (scratchpad):** 144/144 across 9 scenarios, each a separate process. It runs the real Import and Settings screens, hooks and repositories under real React 19.3, on a node:sqlite stand-in, with stand-ins for the picker and `content://` handles:
+    - **Acceptance:** the fictional `import-example.csv` creates exactly the 9 expected rows and 2 new categories, with the expected dates, paise, categories, payment modes, notes, colours, icon and sort order. No write happens before the confirmation. The preview shows the exact totals. The original file stays byte-identical, and no picker copy is made.
+    - **Repeated import:** shows 9 possible duplicates and adds them all again. The header-only template gives "no transactions".
+    - **Decoding:** the option rebuilds the preview, and only guarded text is decoded.
+    - **Errors:** 61 row errors show 50, then "and 11 more", and block the import. Each file error is refused with its message: Latin-1, NUL, wrong header, syntax, more than 10,000 rows, blank only. A file with a BOM and CRLF works.
+    - **Reading:** over 4 MiB is refused before any read. Picker size metadata is ignored. A non-seekable provider gets download-first. Open, read, short-read, grow and post-read native errors leave the screen usable. Every handle is closed, the original is never misused, and no read allocates more than 4 MiB.
+    - **Largest file:** exactly 4 MiB with 10,000 rows of ₹1 crore imports in one transaction. On Node (not a phone), checking took about 0.7 s and the import about 0.8–1.0 s.
+    - **Rollback:** failures injected into the category insert, the first and second transaction chunks, the integrity check and the count check each leave identical logical contents, with integrity and foreign keys intact. A clean import succeeds afterwards.
+    - **Stale preview:** a matching category created, a matched category archived or deleted, or a possible duplicate added between the preview and the confirmation means nothing is written and a fresh preview is shown. An unrelated change doesn't block the import. Dates are rechecked at confirmation.
+    - **Double submit:** three taps give one import. A confirmation that is stale, cancelled, made outside the foreground, or made after unmounting writes nothing.
+    - **Lifecycle:** backgrounding with the picker open is allowed. Backgrounding while reading or on the preview stops the run. Unmounting during the picker or the read writes nothing. The logs are clean.
+    - **Relock:** the screen is hidden while locked, and the relock discards the preview. Import needs no extra prompt, and the app lock stays on.
+    - **Not shown by the harness:** Android, Hermes, the real picker and providers, timing on a phone, and font scaling and themes on a device.
+  - **Mutation checks:** each of these failed its tests:
+    - removing the fingerprint check, the background discard on the preview, `copyToCacheDirectory: false` or the integrity check;
+    - skipping records with *any* empty field; removing the parse-time row limit;
+    - making incompatible names into new categories;
+    - turning apostrophe decoding on by default.
+    The phase guard on Import survived alone: the confirmation also requires the prepared file and plan, which are cleared as soon as an import starts, so no test can reach a second write without it.
+  - **Regression:**
+    - The T8.2 backup and restore harness passed 155/155.
+    - The T8.1 export harness passed 88/88 after one expected update to its exact list of Settings rows, which now ends with Import from template.
+  - **Static checks:** `npm run typecheck` and `npm run lint` pass. `npm run format:check` passes (run after this entry).
+  - **Expo:** `npx expo-doctor`: 20/20 checks passed.
+  - **Android export:** `npx expo export --platform android` (into the scratchpad) succeeded; the Hermes bundle is 4.0 MB. It contains the import screen's strings and no `restore-debug` string.
+  - **Not done by Claude:** no native build, no device or Expo Go run.
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** the owner reports that all 35 checklist items passed. These are the owner's reported results, not tests Claude performed; no other details (device setup, timings) were reported, so none are recorded here.
+  - **File selection:** choosing the CSV from Downloads and through the Google Drive provider worked. No provider limitation was reported; other providers remain untested.
+  - **Preview:** the counts, totals and date range were correct.
+  - **Import:** the fictional example file imported successfully, and its new categories were created automatically.
+  - **Duplicates:** the duplicate warnings appeared.
+  - **Invalid files:** invalid CSV files were rejected.
+  - **Text:** Kannada text and the multiline note were kept.
+  - **Lifecycle:** backgrounding cancelled the import, and the app lock behaved correctly.
+  - **Appearance:** light and dark themes were checked.
+  - **Original file:** the chosen CSV file stayed unchanged.
+  - **Acceptance:** the owner accepted T8.3.
+- **Known limitations:**
+  - **Refunds and times:** no refund links or times of day are kept. Refunds in `both` or credit categories import as income.
+  - **Duplicates** are only warned about. No import history is kept.
+  - **Matching** ignores ASCII case only; other letters and Unicode normalisation (NFC/NFD) must match exactly.
+  - **Spreadsheet edits:** dates reformatted by a spreadsheet (for example `24/12/2025`) are refused.
+  - **Providers:** other providers may need download-first.
+  - **Responsiveness:** a native read can't be interrupted, and the import itself runs synchronously, so the screen is busy briefly for large files.
+  - **Not supported:** XLSX import, bank statements, lending import and column mapping.
+- **Pending:**
+  - **The T8.2 release checks (T9.2)**, still open: KDF timing and approval of the scrypt parameters (N = 2^16, r = 8, p = 1), a destructive restore on an isolated profile, and the picker, Downloads and Drive on the signed APK. The signed-APK picker check now covers CSV import too.
+  - **The Excel conversion script** (D20): deferred until the owner provides the workbook's structure, or a fictional sample, and approves the work.
+  - **Git:** commit, push, pull request and merge, by the owner.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 7 files created, 5 modified, 0 deleted, as listed above; nothing staged. The checksums of `docs/ARCHITECTURE.md`, `CLAUDE.md` and `app.json` are unchanged. There is no `coverage/` folder in the repository. No Git operations were run.
+- **Architecture compliance:**
+  - **Layers:** screens → hooks → repositories, and `src/lib` stays pure.
+  - **Money:** integer paise with checked sums through `money.ts`.
+  - **Rows:** UUIDs and timestamps as everywhere else, and no deletion or change of existing rows.
+  - **No schema or migration change.** The app stays Expo Go compatible.
+  - **Protected files:** `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged.
+
 ### T8.2 — Encrypted backup + restore
 
-- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android), and tested by the owner in Expo Go on their Android phone (below). The owner's testing found an Android restore blocker, which was corrected and then retested successfully from Downloads and Google Drive. T8.1-F1 is verified as fixed. **Pending:** the owner's final smoke test and review, and the Git commit, push, pull request and merge, by the owner. Section 13's M8 acceptance line ("Backup → wipe → restore reproduces identical data") is demonstrated by the Node harness on a disposable database; a destructive wipe-and-restore on Android hasn't been reported, so it isn't claimed here.
+- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android), and tested by the owner in Expo Go on their Android phone (below). The owner's testing found an Android restore blocker, which was corrected and then retested successfully from Downloads and Google Drive. T8.1-F1 is verified as fixed. The owner reported T8.2 completed before T8.3 started, and it is committed and merged into `main` (below); the release checks under Pending remain open. Section 13's M8 acceptance line ("Backup → wipe → restore reproduces identical data") is demonstrated by the Node harness on a disposable database; a destructive wipe-and-restore on Android hasn't been reported, so it isn't claimed here.
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t8-2-backup-restore` (from `806c190`)
 - **Files created:** `src/lib/backup.ts`, `src/lib/backupCrypto.ts`, `src/lib/backupRead.ts`, `src/db/repositories/backup.ts`, `src/hooks/useBackup.ts`, `src/hooks/useRestore.ts`, `app/backup.tsx`, `app/restore.tsx`, `__tests__/backup.test.ts`, `__tests__/backupCrypto.test.ts`, `__tests__/backupRead.test.ts` (the two `backupRead` files were added, with the owner's approval, by the Android restore correction below)
@@ -146,14 +313,14 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
   - **Cache cleanup is best effort** (24 hours, or when Android clears the cache).
 - **For T9.2:** `expo-document-picker` adds no permissions in Expo Go. Review its config plugin, and the picker with Drive providers, on the signed APK.
 - **Pending:**
-  - **The owner's final smoke test** of the cleaned build (no diagnostics panel).
   - **Before release (T9.2):**
     - Time a backup and a restore at N = 2^16 on the owner's phone and decide the final scrypt parameters (they stay N = 2^16, r = 8, p = 1 until then).
     - Run a destructive wipe-and-restore on a separate Android profile or device.
     - Test the picker, Downloads and Drive on the signed APK.
-  - Git commit, push, pull request and merge, by the owner.
 - **Final file scope (read-only `git status`, 2026-12-24 IST):** 11 files created, 9 modified, 0 deleted, as listed above; nothing staged. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`), `CLAUDE.md` (`aba2f7bd…08d44ef`) and `app.json` (`68df1cc2…bcf3077`) checksums are unchanged. No `coverage/` folder in the repository. No Git operations were run during T8.2.
 - **Architecture compliance:** screens → hooks → repositories; `src/lib` stays pure; one repository for the cross-table work; amounts in integer paise with checked sums through `money.ts`; UUIDs and timestamps preserved; soft deletes everywhere except the approved restore replacement; no schema or migration change; Expo Go compatible; `docs/ARCHITECTURE.md` and `CLAUDE.md` unchanged; no Git operations.
+- **Commit:** `1b98d8a` — `feat: add encrypted backup and atomic restore` (2026-12-24 23:02:23 IST; parent `806c190`; 20 files changed: 11 created, 9 modified, 0 deleted; 5,288 insertions, 32 deletions)
+- **Merge:** pull request #16, merge commit `3ef6169` (2026-12-24 23:03:40 IST), merged into `main`. Verified with read-only Git commands during T8.3: `3ef6169` has parents `806c190` and `1b98d8a`, its tree is identical to `1b98d8a` (`ba2bf3b`), and it is on `origin/main` as last fetched; the remote wasn't independently rechecked from this shell.
 
 ### T8.1 — CSV + XLSX export
 

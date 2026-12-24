@@ -49,7 +49,8 @@ export default function SettingsScreen() {
       | '/cycle'
       | '/export'
       | '/backup'
-      | '/restore',
+      | '/restore'
+      | '/import',
   ) => {
     if (navigating.current) {
       return;
@@ -203,6 +204,24 @@ export default function SettingsScreen() {
         >
           <Ionicons name="arrow-undo-outline" size={22} color={colors.text} />
           <Text style={[styles.rowLabel, { color: colors.text }]}>Restore</Text>
+          <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
+        </Pressable>
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Import from template"
+          accessibilityHint="Opens CSV import with a preview"
+          onPress={() => open('/import')}
+          style={({ pressed }) => [styles.row, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons
+            name="document-text-outline"
+            size={22}
+            color={colors.text}
+          />
+          <Text style={[styles.rowLabel, { color: colors.text }]}>
+            Import from template
+          </Text>
           <Ionicons name="chevron-forward" size={20} color={colors.textMuted} />
         </Pressable>
       </View>
