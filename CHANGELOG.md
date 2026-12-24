@@ -8,9 +8,105 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T5.1 — People + ledger + balances
+
+- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("lent 1,500 → received 450 → received 400 shows a ₹650 balance owed to the user") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. **Pending:** the Git commit, push, pull request and merge, to be done by the owner.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t5-1-lending` (from `54d1eac`)
+- **Files created:** `src/lib/people.ts`, `src/hooks/useLending.ts`, `src/hooks/usePersonLedger.ts`, `app/people/[id].tsx`, `app/people/new.tsx`, `app/people/entry.tsx`, `src/components/PersonRow.tsx`, `src/components/LendingEntryRow.tsx`, `src/components/DirectionPicker.tsx`, `__tests__/people.test.ts`
+- **Files modified:** `app/(tabs)/lending.tsx` (the placeholder is replaced), `CHANGELOG.md` (this entry; T4.2 commit and merge details), `README.md` (status line only)
+- **Files deleted:** none. No dependency, schema or migration changes: `package.json`, `package-lock.json`, `app.json`, `src/db/`, `drizzle/`, the repositories, `src/lib/lending.ts`, `src/lib/home.ts`, `app/_layout.tsx`, Home, Transactions, Settings, `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged.
+- **Changes:**
+  - **Lending tab (`app/(tabs)/lending.tsx`):**
+    - "Add person" in the header (and in the empty state); no floating button.
+    - A "Current outstanding" card with "Owed to you" and "You owe" in two content-width columns that wrap rather than break an amount.
+    - People in an "Outstanding" group, then a "Settled" group. Each row shows the person's own balance: green with "Owes you", red with "You owe", or a muted "Settled", "No entries yet" or "Upcoming only".
+    - Tap a person to open their ledger. Loading, error with "Try again", empty and refresh-failed states.
+  - **Person ledger (`app/people/[id].tsx`):** the name and note, the current outstanding balance ("Asha owes you ₹650", "You owe Bala ₹1,500" or "Settled with …"), how many upcoming entries aren't counted yet, an "Add entry" button, and every live entry newest first (direction, neutral amount, date, note, "Upcoming" where applicable). Missing-person, loading, error and empty states.
+  - **Add person (`app/people/new.tsx`):** name (1–40 code points after trimming, with a counter) and an optional multiline note with no length limit, with "Don't save PINs or card numbers here." Inline errors, a non-blocking warning for a name already in use, and Save in the header (disabled while invalid or saving). On success it returns to Lending, which reloads on focus.
+  - **Add entry (`app/people/entry.tsx?personId=…`):**
+    - The person is fixed by id. A required choice of Lent, Received back, Borrowed or Paid back, with a plain explanation of the chosen one.
+    - The existing `AmountInput`, and Yesterday / Today / Pick a date with the existing date picker.
+    - An optional note of at most 200 characters, with the privacy hint.
+    - A preview of the resulting balance, marked "Projected for …" when the date is after now.
+    - Save is in the header. On success it returns to the ledger, which reloads on focus. No ordinary transaction is created.
+  - **`src/lib/people.ts` (pure):**
+    - person summaries and the people view (grouping, ordering and totals); ledger ordering; direction labels and help texts; balance wording;
+    - name, amount, date and note checks; the arithmetic-safety check; the balance preview; route-parameter validation.
+    - It reuses `lendingBalance`, `outstandingLending` (Home's), `parseRupeesToPaise`, `formatPaise`, `sumPaise`, `nameLength`, `checkTransactionDate`, `occurredAtFor`, `normalizeNote`, `checkNote` and `amountErrorMessage`. It adds no new money, balance or calendar arithmetic.
+  - **Hooks:**
+    - `useLending` (Lending tab) and `useAddPerson` in `src/hooks/useLending.ts`; `usePersonLedger` (ledger and Add entry) in `src/hooks/usePersonLedger.ts`.
+    - Screens → hooks → repositories, with focus and foreground reloads and synchronous duplicate-save guards (refs). Failed saves keep the form's values.
+  - **Components:** `PersonRow`, `LendingEntryRow` and `DirectionPicker`, using the theme tokens only. `Chip` and `ErrorText` are reused from `TransactionForm`, unchanged.
+- **Decisions (owner-approved, Stage 2):**
+  - **D1 (routes):** `app/people/[id].tsx` (Section 6.1), `app/people/new.tsx` and `app/people/entry.tsx?personId=…`. A missing, repeated or blank parameter, an unknown id or a deleted person shows "This person no longer exists."
+  - **D2 (people management):** no editing or deleting of people in the UI. The repository functions and the rule that a person with entries can't be deleted are unchanged.
+  - **D3 (duplicate names):** allowed. A trimmed, case-insensitive match only shows a warning; people are always identified by id.
+  - **D4 (amounts):** no business maximum for lending; only the safe-integer bound of `parseRupeesToPaise`. The transaction maximum (₹1 crore, 1,000,000,000 paise) and its message are not used. Before saving, the sum of every live lending amount, upcoming entries and other people included, plus the new one must stay a safe integer. Then every balance, total and projection is safe at any time. Otherwise the amount is rejected with a message and nothing is written. Amounts are never rounded or clamped.
+  - **D5 (direction):** no default. Save stays disabled until one of the four directions is chosen.
+  - **D6 (entry management):** entries can't be edited or deleted in the UI (known limitation below). The repository functions are unchanged, and there is no new undo system.
+  - **D7 (dates):** today by default; past dates from 2 Jan 1970 and up to tomorrow, using the existing local-calendar helpers (Section 8.4). An entry dated after now is listed as "Upcoming" and isn't counted in any balance or total until its time. Each view uses one clock reading.
+  - **D8 (running balance):** not shown; the current outstanding balance is at the top of the ledger.
+  - **D9 (overpayment and preview):** allowed by the formula, with no repayment restrictions. The preview uses `lendingBalance` on the person's entries effective by the later of now and the entry's time, plus the new entry. For a future date it says "Projected for … Not counted until then."
+  - **D10 (ordering):** people with a non-zero balance first, then the rest; within each group by name ignoring case, then exact name, then id. "Settled" (entries that net to zero) is shown apart from "No entries yet" and "Upcoming only".
+  - **D11 (notes):** the person note is optional, multiline and unlimited; the entry note is limited to 200 characters. Both show "Don't save PINs or card numbers here."
+  - **D12 (refresh):** on focus and on return to the foreground; no timers or polling. An upcoming entry is reflected at the first refresh after its time.
+- **Balances:**
+  - Per person: `lendingBalance` on that person's live entries dated up to now: (lent − received_back) − (borrowed − paid_back). Positive means the person owes the user.
+  - Totals: Home's `outstandingLending`, so the Lending tab and Home agree for the same records and time. Each person is netted separately, and one person's debt never offsets another's.
+  - Lending never feeds credits, debits, net, category spending or budgets.
+- **Verification (2026-12-24 IST, this machine; Node and Jest, not Android):**
+  - **`npm test`:** 12/12 suites; 503 passed, 15 skipped (time-zone-specific tests), 0 failed, 518 total. The new `people.test.ts` has 34 tests:
+    - the acceptance fixture: Person A ₹650 owed to the user; adding Person B gives −₹1,500, with totals of ₹650 owed to you and ₹1,500 you owe;
+    - agreement with Home's totals, and unchanged spending figures;
+    - all four directions; partial, multiple and exact repayments; overpayment; lending and borrowing with the same person; no offsetting between people; exact paise;
+    - upcoming entries, including one exactly at now; ordering and grouping; ledger order;
+    - name, amount, date and note validation; arithmetic safety with upcoming entries and other people; the current and projected previews; route parameters; labels and messages.
+  - **Coverage of `src/lib/people.ts`:** 100% of lines and functions, 98.59% of branches (an unreachable label fallback).
+  - **Time zones:** `people`, `lending`, `homeSummary`, `homeNavigation` and `dates` passed in UTC (125 passed, 7 skipped), Asia/Kolkata (126, 6) and America/New_York (128, 4).
+  - **Disposable-database hook harness (scratchpad):** 70/70 in UTC, Asia/Kolkata and America/New_York, two launches (66 + 4).
+    - It runs the real hooks (`useLending`, `useAddPerson`, `usePersonLedger`, `useHomeSummary`) under real React 19.3, with the real repositories, migrations and seed.
+    - Stand-ins: expo-sqlite on node:sqlite with failure injection, expo-crypto, Expo Router's `useFocusEffect`, React Native's `AppState`. This is not Android, not the native SQLite module and not a device database.
+    - It covered:
+      - the empty list; person validation, duplicate names and the insert-failure retry;
+      - entry validation with no writes; the acceptance fixture through the hooks; Person B; the ordering;
+      - Home: lending refreshed on focus and equal to the Lending tab, while credits, debits, net, categories and budgets stayed unchanged and no transaction was created;
+      - an upcoming entry excluded until a refresh after its time; overpayment; the unsafe-total rejection with no write; an amount above the transaction maximum accepted;
+      - unknown, missing and deleted people; the repository still refusing to delete a person with entries; a soft-deleted entry and a soft-deleted person excluded;
+      - duplicate-save refusal; load and refresh failures; foreground reload; listener cleanup on blur;
+      - no personal data in console output;
+      - persistence after a restart (second launch).
+  - **Static checks:** `npm run lint`, `npm run typecheck` and `npm run format:check` pass.
+  - **Expo:** `npx expo install --check`: dependencies up to date. `npx expo-doctor`: 20/20.
+  - **Android export:** `npx expo export --platform android` (into the scratchpad) succeeded; the bundle contains the new screens' text.
+  - **Not done:** no native build, and nothing was checked on a device.
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** the owner reported all 47 manual checks passed (0 failed, 0 skipped) and approved the implementation. These are the owner's reported results:
+
+  | Area | Passed |
+  |---|---|
+  | Lending tab and UI | 5/5 |
+  | Add person | 7/7 |
+  | Lending entries | 10/10 |
+  | Validation | 6/6 |
+  | Balances and ledger | 9/9 |
+  | Home integration | 4/4 |
+  | Regression and persistence | 6/6 |
+  | **Total** | **47/47** |
+
+- **Process note:** during implementation, `git add -N .` (intent-to-add) was run without approval. It added empty index entries for the 10 new files (no content staged) and was reversed at once with `git rm --cached` on exactly those files; HEAD and the files were unaffected. All Git operations, intent-to-add included, are reserved for the owner.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 10 files created, 3 modified, 0 deleted, as listed above; nothing staged. No dependency, schema or migration changes. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`) and `CLAUDE.md` (`aba2f7bd…08d44ef`) checksums are unchanged.
+- **Git:** commit, push, pull request and merge are pending, to be done by the owner.
+- **Architecture compliance:** screens → hooks → repositories; `src/lib` stays pure; money in integer paise through `money.ts`; dates through `dates.ts`; balances only through `lending.ts` (and Home's `outstandingLending`); soft-deleted rows excluded; UUIDs and timestamps by the existing repositories; no schema change; Expo Go compatible; no new dependency.
+- **Known issues and follow-ups:**
+  - **Editing and deleting people and lending entries are deferred (v1 scope, D2 and D6):** a mistaken entry can't be changed or removed in the app yet.
+  - **Upcoming entries** affect current balances at the next refresh after their time (focus or return to the foreground), not at the exact moment.
+  - **The duplicate-name warning** uses the people read when Add person opened (refreshed on focus).
+  - **Person notes** have no length limit (Section 7.3), so a very long note makes the ledger card tall.
+  - **Dependency audit advisories remain open:** the existing `npm audit` findings recorded under earlier tasks (development-only `parse5` chain, production moderate `minimatch` via `@expo/fingerprint` and `expo`) are unchanged; T5.1 changed no dependencies, and the audit was not rerun.
+
 ### T4.2 — Home summary
 
-- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("totals match a manual sum for a test month, including a refund and a lending entry, which must be excluded from spend") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. Home's layout was corrected twice after the owner's Android looks (below); the owner approved the final layout, and the Settings clipping correction is confirmed on Android. **Pending:** the Git commit, push, pull request and merge.
+- **Status:** Implemented, verified and accepted by the owner. The Section 13 acceptance criterion ("totals match a manual sum for a test month, including a refund and a lending entry, which must be excluded from spend") is met: by the Jest tests, by the disposable-database hook harness (Node stand-ins) and by the owner's Android verification below. Home's layout was corrected twice after the owner's Android looks (below); the owner approved the final layout, and the Settings clipping correction is confirmed on Android. Committed and merged into `main` (below).
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t4-2-home-summary` (from `bd3d1d6`)
 - **Files created:** `src/lib/home.ts`, `src/hooks/useHomeSummary.ts`, `src/components/CycleNavigator.tsx`, `src/components/SummaryCards.tsx`, `src/components/CategorySpendList.tsx`, `src/components/LendingSummary.tsx`, `__tests__/homeSummary.test.ts`, `__tests__/homeNavigation.test.ts`
@@ -149,7 +245,8 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
   The owner approved the final Home dashboard. This records the owner's overall confirmation; it does not claim each individual checklist step was observed separately here. Content passing behind the floating + button while scrolling is accepted, because the last transaction scrolls fully above it, as the owner confirmed.
 - **Final file scope (read-only `git status`, 2026-12-24 IST):** 8 files created, 5 modified, 0 deleted, as listed above. No dependency, schema or migration changes. `docs/ARCHITECTURE.md` (`e24c3d09…68236a`) and `CLAUDE.md` (`aba2f7bd…08d44ef`) checksums are unchanged.
-- **Git:** commit, push, pull request and merge are pending, to be done by the owner.
+- **Commit:** `1cf4b86` — `feat: add cycle-based home dashboard and financial summaries` (2026-12-24 02:24:47 IST; 13 files changed: 8 created, 5 modified, 0 deleted; 2,131 insertions, 26 deletions)
+- **Merge:** pull request #11, merge commit `54d1eac` (2026-12-24 02:26:35 IST), merged into `main`. Verified with read-only Git commands: `54d1eac` has parents `bd3d1d6` and `1cf4b86`, its tree is identical to `1cf4b86` (`669ac82`), and it is on `origin/main` as last fetched (a fresh fetch wasn't possible from this shell).
 - **Architecture compliance:** screens → hooks → repositories; cycle maths only through `src/lib/cycle.ts`; money in integer paise through the existing helpers; soft-deleted rows excluded; no schema change; Expo Go compatible; no new dependency.
 - **Known issues and follow-ups:**
   - **Budgets and lending couldn't be checked on a device:** budgets can't be created until T6.1 and lending entries until T5.1, so on the phone Home shows no budget bars and ₹0 lending. Both are verified only with fictional data in tests.
