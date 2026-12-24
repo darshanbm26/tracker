@@ -33,3 +33,8 @@ npm-debug.*
 *.p12
 *.key
 *.pem
+
+# Android release outputs (built and signed only on GitHub Actions)
+*.apk
+*.aab
+*.idsig

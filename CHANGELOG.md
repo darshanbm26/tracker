@@ -8,9 +8,226 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T9.2 — GitHub Actions release workflow + signing secrets
+
+- **Status:** Implemented, and verified by the automated checks below (local and scratch only). **Not yet run on GitHub Actions; no APK has been built, signed or installed.** Section 13's acceptance (tag `v1.0.0` produces a signed arm64 APK on GitHub Releases that installs on the phone and keeps its data when updated to `v1.0.1`) is **not met yet**.
+  - **Pending, by the owner:** signing-key setup, GitHub configuration, review, the Git commit, push, pull request and merge, the first tag, and Android testing (below).
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t9-2-release-workflow` (from `c500387`)
+- **Files created:**
+  - `.github/workflows/release.yml`: the release workflow.
+  - `scripts/release/set-version.mjs`: version injection and release-order checks (Node built-ins only; development tool, not in the app bundle).
+  - `docs/RELEASING.md`: the release guide.
+- **Files modified:**
+  - `app.json`: the `expo-build-properties` plugin, `android.allowBackup: false` and `android.blockedPermissions` (below).
+  - `package.json`, `package-lock.json`: `expo-build-properties`.
+  - `.gitignore`: `*.apk`, `*.aab`, `*.idsig`. All existing rules and the CSV template exception are kept.
+  - `README.md`: the status line and a short **Releases** section.
+  - `CHANGELOG.md`
+- **Files deleted:** none.
+- **Unchanged:**
+  - app code;
+  - the schema and migrations;
+  - backup encryption and the scrypt parameters;
+  - the app lock;
+  - `docs/ARCHITECTURE.md` and `CLAUDE.md`.
+- **Dependency:** `expo-build-properties` ~58.0.12, installed with `npx expo install`.
+  - Section 12 requires it for arm64-only builds, R8 and resource shrinking.
+  - It's a config plugin only (no native code at runtime), so Expo Go is unaffected.
+  - The lockfile gained only that package.
+- **Decisions (owner-approved, Stage 1 D1–D18, with the Stage 2 corrections):**
+  - **D1, signing after the build:**
+    - The Expo template signs release builds with its **debug** key. On the runner only, the workflow removes that one line from the generated release build type. If the line isn't exactly as expected, the build fails.
+    - Gradle then builds an unsigned APK. It is aligned with `zipalign -P 16 -f 4` and signed with `apksigner sign`, with passwords read through `env:` (never on the command line) and `--v4-signing-enabled false`.
+    - `--alignment-preserved` isn't used because it isn't documented. The documented order (align, then sign) is followed, and the result is re-checked.
+  - **D2, D3, secrets:**
+    - The four secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) live in a `release` environment that only `v*` tags can use.
+    - Only the signing step references them.
+    - The public fingerprint is the variable `ANDROID_SIGNING_CERT_SHA256`, normalised (colons, spaces and case) and checked as 64 hex characters.
+  - **D4, D5, versions:**
+    - The version comes from the tag, and the versionCode is `github.run_number`.
+    - `set-version.mjs apply` writes them only into the runner's `app.json`.
+    - The committed `app.json` keeps `1.0.0` and no `versionCode`.
+    - The workflow checks that the resolved Expo config, the generated Gradle file, the APK's versionName and versionCode, and the embedded `app.config` read by About all agree.
+  - **D6, runner and tools:**
+    - `ubuntu-24.04`, Node 26.15.1, Temurin JDK 17.
+    - The NDK and build-tools versions are read from React Native's version catalog (currently `27.1.12297006` and `37.0.0`) and installed with `sdkmanager`; the runner image doesn't include that NDK.
+    - Sources:
+      - the runner image's Ubuntu 24.04 readme (build-tools 37.0.0, JDK 17 default, NDK 27.3/29/30);
+      - Android's AGP pages (AGP 9.2 needs Gradle 9.4.1+, and AGP 9.x needs JDK 17+).
+    - Official actions are pinned to full commit SHAs, resolved from their repositories with `git ls-remote`:
+      - `checkout` v7.0.1, `setup-node` v7.2.0, `setup-java` v6.3.0;
+      - `upload-artifact` v7.0.2, `download-artifact` v8.0.2.
+  - **D7:** npm cache only; no Gradle cache.
+  - **D8, release order (Stage 2 correction):**
+    - A SemVer check alone doesn't guarantee an increasing versionCode, because a re-run keeps its run number.
+    - `set-version.mjs check-order` refuses unless no other draft and no release for the tag exist, and the tag and versionCode are both higher than every published release.
+    - Each published release's versionCode is read from its single APK asset name (`tracker-vX.Y.Z-buildN-arm64-v8a.apk`). It is then confirmed from the APK itself, downloaded and read with `apkanalyzer`, and checked against the asset digest when GitHub provides one. Anything missing or inconsistent fails closed.
+    - **When it runs:** a published-only check runs early (a read token can't list drafts). The full check runs in the publish job before the draft is created, and again immediately before publishing, excluding only this run's own draft.
+    - **Serialised publishing:** the concurrency group `tracker-release` has no cancel-in-progress. GitHub keeps one pending run per group (documented).
+    - **Publishing steps:**
+      1. Draft first.
+      2. Upload with the asset API, which never replaces an existing asset.
+      3. Download the APK back and compare its SHA-256.
+      4. Check the tag still points to the run's commit.
+      5. Publish.
+    - **Failure:** a draft left by a failed run blocks later runs until the owner reviews it.
+  - **D9:** `android.allowBackup: false`.
+  - **D10, D11:** blocked permissions:
+    - `SYSTEM_ALERT_WINDOW`, `VIBRATE`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `DETECT_SCREEN_CAPTURE`;
+    - **`INTERNET`**, subject to Android testing. The app uses no network, but other apps it opens or shares with (the browser, the share target) can.
+  - **D12:** phone-to-phone transfer is documented as a limitation. Android 12+ may still copy app data in a phone-to-phone transfer, and manufacturer tools may differ. No custom plugin.
+  - **D13:** `.gitignore` additions.
+  - **D14:** `docs/RELEASING.md`, covering:
+    - setup and the encrypted key backup with a fingerprint check;
+    - GitHub configuration and Base64 handling;
+    - release commands, order and re-runs, and troubleshooting;
+    - install, update, key loss and leaks, data migration, and the Android checklist.
+  - **D15:** prebuild verified in a scratch copy (no Gradle).
+  - **D16:** native dependencies kept; the APK size is to be measured.
+  - **D17:** permission allowlist: `USE_BIOMETRIC`, `USE_FINGERPRINT` and the app's own `com.darshanbm26.tracker.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`.
+    - Any other permission fails the build and prints its origin from the manifest-merger report.
+    - The third entry is expected from AndroidX; it's confirmed only once the APK is built.
+  - **D18:** scrypt parameters unchanged (N = 2^16, r = 8, p = 1) until Android timing and owner approval.
+- **APK checks in the workflow (not yet run):**
+  - `apksigner verify --verbose --print-certs`: "Verifies", v2 or v3 true, exactly one signer, and the certificate SHA-256 equals the variable. That also proves the debug key is gone.
+  - `zipalign -c -P 16 -v 4`: "Verification successful".
+  - Native libraries: `lib/arm64-v8a/` only.
+  - An R8 mapping file exists.
+  - `apkanalyzer`: package, versionName, versionCode, not debuggable, the permission allowlist.
+  - The manifest:
+    - `allowBackup="false"`, no `debuggable`, no `usesCleartextTraffic="true"`;
+    - FileProviders not exported and granting URI permissions;
+    - exported components listed.
+  - The embedded `app.config`; the size; a `.sha256` file.
+  - Only the verified signed APK and its checksum are uploaded, as a 1-day artifact and then as release assets.
+  - Temporary signing files are created with `umask 077` under `$RUNNER_TEMP` and removed in a trap and in an `if: always()` step.
+- **Secret and privacy audit (read-only, 2026-12-24 IST, before and after the implementation):**
+  - **Tools:** Gitleaks 8.30.1 (in the scratchpad, release checksum verified, `--redact=100`), plus targeted `git grep` checks across all 37 reachable commits.
+  - **Scope:** every local branch and the remote-tracking branches fetched earlier. Gitleaks scanned the 19 non-merge commits' changes; the `git grep` checks searched the full tree of every reachable commit. A separate scan covered the final working tree, including the new files.
+  - **What was checked:**
+    - OpenAI, Anthropic and Google keys; GitHub tokens; AWS keys; Supabase and Firebase credentials;
+    - private-key blocks, JWTs, credential URLs, authorization headers and password assignments;
+    - npm tokens in the lockfile;
+    - tracked file names for databases, backups, exports, environment files and signing material.
+  - **Result:** no real credentials found.
+    - **One Gitleaks match** ("generic-api-key", `__tests__/backupCrypto.test.ts` line 103, introduced in `1b98d8a`). It is a **known-answer test vector**: the scrypt key derived from the fictional passphrase "PASS" and salt 00..0f, made with OpenSSL. Not a credential.
+    - **Only data-like files ever tracked:** the two fictional CSV templates in `docs/templates/`.
+    - **Author emails:** every commit uses the GitHub noreply address.
+    - **Dotfiles:** no `.env` or `.npmrc` file.
+  - **Limits:**
+    - Remote-only refs and tags couldn't be listed: SSH access to GitHub isn't available in WSL, and wasn't attempted otherwise. Remote verification is pending, by the owner.
+    - Binary files (PNG images) aren't searched for text.
+    - Pattern scanning can miss unusual secrets. This is not a guarantee that the repository is free of secrets.
+- **Verification actually performed (2026-12-24 IST, final run after the implementation):**
+  - **Jest:** 22/22 suites; 1,095 passed, 17 skipped (time-zone-specific), 0 failed, 1,112 total.
+  - **Static checks:** `npm run typecheck`, `npm run lint` and `npm run format:check` pass. `npx expo-doctor`: 20/20 checks passed.
+  - **Resolved config:**
+    - `npx expo config --type public`: Tracker, `tracker`, scheme `tracker`, version `1.0.0`, package `com.darshanbm26.tracker`;
+    - no versionCode, `allowBackup` false, 7 blocked permissions;
+    - plugins `expo-router`, `expo-splash-screen`, `expo-build-properties`.
+  - **Scratch tests (`node --test`, 26/26 passed):**
+    - **Tags:** stable tags accepted; pre-release, build-suffix, leading-zero and malformed tags refused.
+    - **versionCode:** the range 1 to 2,100,000,000.
+    - **Version injection:** `apply` changes only the two values and leaves the file untouched when it refuses. The committed `app.json` was unchanged.
+    - **Release order:**
+      - accepted: the first release; a higher SemVer with a higher versionCode;
+      - refused: a higher SemVer with a lower versionCode, and a lower SemVer with a higher versionCode;
+      - refused: an existing published release for the tag; an existing draft, for the same or another tag; the published-only mode still refuses the same tag;
+      - the run's own draft is excluded only by its id;
+      - **re-runs:** allowed when nothing newer exists; refused after a newer SemVer or a higher versionCode was published, or when the release already exists;
+      - **missing or unreliable metadata fails closed:** no APK, a name without a versionCode, a mismatched version, two APKs, an unfinished upload, a non-stable tag;
+      - every published release is compared, not only the latest, and SemVer is compared numerically;
+      - the CLI handles paginated input, its output format and exit codes.
+    - **Workflow shape:**
+      - trigger, permissions per job, SHA-pinned official actions, `persist-credentials: false`, the environment only on the build job, timeouts;
+      - secrets referenced only in the signing step;
+      - no `${{ }}` inside scripts, no passwords on the command line, no `set -x`, no EAS.
+    - **The workflow's inline scripts**, run against the scratch prebuild:
+      - the Expo-config check;
+      - the generated-project checks (both refuse a wrong versionCode);
+      - removing debug signing: exactly one line goes; the debug build type keeps its signing; running it twice, a different line, two lines or no `buildTypes` all fail;
+      - the NDK and build-tools reader;
+      - the manifest checks (`allowBackup`, debuggable, cleartext, exported FileProvider, missing application);
+      - fingerprint normalisation.
+  - **Workflow validation:** actionlint 1.7.12 with shellcheck 0.12.0 reports no findings, after fixing three shellcheck notes. Both tools ran from the scratchpad (actionlint's release checksum verified; shellcheck has no published checksum file).
+  - **Scratch prebuild** (`npx expo prebuild --platform android --no-install` in a scratch copy, version injected as `v1.0.0` / 12, no Gradle). It generated:
+    - `versionCode 12`, `versionName "1.0.0"`, `applicationId 'com.darshanbm26.tracker'`;
+    - `reactNativeArchitectures=arm64-v8a`, minify and shrink set to true;
+    - `android:allowBackup="false"`;
+    - the seven permissions with `tools:node="remove"`, and `USE_BIOMETRIC` and `USE_FINGERPRINT` kept;
+    - the release build type signed with `signingConfigs.debug`, which the workflow removes.
+  - **Android export:** `npx expo export --platform android` (into the scratchpad) succeeded; the Hermes bundle is 4.1 MB, identical to T9.1's.
+  - **Dependency audit:**
+
+    | Snapshot | Moderate | High | Critical | Total |
+    |---|---|---|---|---|
+    | Before the install | 24 | 4 | 0 | 28 |
+    | After the install | 24 | 4 | 0 | 28 |
+
+    The same packages appear before and after. None concerns `expo-build-properties`. Stage 1 saw 29 (5 high); the change comes from the advisory database, not from this task.
+  - **Git (read-only):**
+    - `git diff --check` and the new files' whitespace checks are clean;
+    - `.gitignore` matches `*.apk`, `*.aab`, `*.idsig`, `*.keystore` and `android/`;
+    - no `coverage/`, `android/`, `ios/` or `dist/` folder in the repository.
+  - **Not done by Claude:**
+    - no Gradle build;
+    - no workflow run, tag, release, signing key or secret;
+    - no device testing.
+    - The workflow's APK steps (apksigner, zipalign, apkanalyzer, the merger report, the asset upload API) are therefore unverified until the first real run.
+- **Known limitations:**
+  - **First run:** it may need corrections that only a real build shows: runner tooling, the permission allowlist, `apkanalyzer` output, the APK size.
+  - **APK size:** unknown until built (target ≈ 20–30 MB). The unused reanimated, worklets and gesture-handler native code is still linked (D16).
+  - **Data at rest:** the database isn't encrypted (SQLCipher is deferred, D13).
+  - **Phone-to-phone transfer** may still copy app data (D12).
+  - **Pending runs:** GitHub keeps one pending run per concurrency group.
+  - **Still open from earlier tasks:**
+    - **Theme setting:** the manual setting isn't implemented.
+    - **Excel conversion:** the Excel-to-CSV script is still deferred.
+    - **Audit advisories:** the existing ones remain.
+- **Pending:**
+  - **Owner setup (`docs/RELEASING.md`):**
+    - install `keytool`;
+    - create the permanent key outside the repository;
+    - make the encrypted backups and test them;
+    - record the fingerprint;
+    - create the `release` environment with the `v*` tag rule;
+    - add the four secrets and the `ANDROID_SIGNING_CERT_SHA256` variable;
+    - optionally turn on release immutability;
+    - confirm on GitHub that there are no existing `v*` tags or releases.
+  - **First release:**
+    - review, commit, push and merge;
+    - push `v1.0.0`;
+    - record the actual run, APK size, permissions, exported components and checksums.
+  - **Android checks on the signed APK** (`docs/RELEASING.md`, checklist):
+    - **Branding:** the launcher icon and adaptive masks, the monochrome themed icon, the light and dark native splash screens, no startup flash, privacy at startup.
+    - **About:** shows the version from the tag.
+    - **App lock:** privacy after the activity is recreated, and the lock during restore.
+    - **Without `INTERNET`:** everything works.
+    - **Files:** CSV and XLSX export, backup and restore through Downloads and Drive, CSV import.
+    - **Backup and restore:**
+      - backup and restore timing, and approval of the final scrypt parameters;
+      - wrong-passphrase and tampered-file rejection;
+      - an isolated wipe-and-restore with fictional data, giving identical totals.
+    - **Release checks from earlier tasks:**
+      - signed-APK backup, restore and import compatibility;
+      - the native permission and dependency review;
+      - the APK size, and data kept when updating.
+  - **Acceptance:**
+    - push `v1.0.1` from an approved `main` commit;
+    - install it over v1.0.0 without uninstalling;
+    - check the version, the data and the signing identity.
+  - **Real data:** don't move real data from Expo Go until the scrypt parameters are approved and the release-blocking checks pass.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 3 files created, 6 modified, 0 deleted, as listed above; nothing staged. The checksums of `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged. The new `app.json` SHA-256 is `43901fb559a1a90221a098cc470068956afdd7cbb1ae32a8e7f379545ed5a16f`. No Git operations were run.
+- **Architecture compliance:**
+  - **Section 12:** tag version, run-number versionCode, `release.yml` on `v*`, Node and JDK, `npm ci`, prebuild, `assembleRelease`, signing from secrets, a release with generated notes, arm64-v8a, R8 and shrinking through `expo-build-properties`.
+  - **Section 10:** `.gitignore` rules, and secrets only in GitHub.
+  - **No change** to app code, the schema, the migrations, backup cryptography or the app lock.
+  - **Expo Go:** the app stays compatible.
+
 ### T9.1 — Icon, splash, app name, version display in About
 
-- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android) and by the owner's Android testing in Expo Go (all 22 checklist items passed, below), and accepted by the owner. **Pending:** the standalone APK release checks (below), and the Git commit, push, pull request and merge, by the owner.
+- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android) and by the owner's Android testing in Expo Go (all 22 checklist items passed, below), and accepted by the owner. Committed and merged by the owner: commit `cc7d21f`, pull request #18, merge commit `c500387` on `main`. **Pending:** the standalone APK release checks (below).
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t9-1-app-branding` (from `85fcad7`)
 - **Files created:**
@@ -142,7 +359,7 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
     - a review of native permissions and dependencies;
     - the APK size, and data kept when updating;
     - the Excel conversion script, deferred until the owner provides the workbook's structure or a fictional sample and approves the work.
-  - **Git:** commit, push, pull request and merge, by the owner.
+  - **Git:** done by the owner: commit `cc7d21f` (18 files), pull request #18, merge commit `c500387`.
 - **Final file scope (read-only `git status`, 2026-12-24 IST):** 6 files created, 11 modified, 1 deleted, as listed above; nothing staged. The checksums of `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged. There is no `coverage/` folder in the repository. No Git operations were run.
 - **Architecture compliance:**
   - **Layers:** screen → hook (`useAppInfo`), and `src/lib/about.ts` stays pure. About doesn't use the database.
