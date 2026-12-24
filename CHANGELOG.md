@@ -8,9 +8,151 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T9.1 — Icon, splash, app name, version display in About
+
+- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android) and by the owner's Android testing in Expo Go (all 22 checklist items passed, below), and accepted by the owner. **Pending:** the standalone APK release checks (below), and the Git commit, push, pull request and merge, by the owner.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `feature/t9-1-app-branding` (from `85fcad7`)
+- **Files created:**
+  - `app/about.tsx`: the About screen.
+  - `src/lib/about.ts`: the About texts and the version and name checks (pure).
+  - `src/hooks/useAppInfo.ts`: reads the name and version from `expo-constants`.
+  - `__tests__/about.test.ts`
+  - `assets/splash-icon-dark.png`
+  - `scripts/branding/generate-assets.mjs`: the asset generator (development only).
+- **Files modified:**
+  - `app.json`: the adaptive icon background colour, and the splash plugin (below).
+  - `package.json`, `package-lock.json`: `expo-splash-screen`.
+  - `app/(tabs)/settings.tsx`: an **About** row, last.
+  - `assets/icon.png`, `assets/android-icon-foreground.png`, `assets/android-icon-monochrome.png`, `assets/splash-icon.png`, `assets/favicon.png`: regenerated.
+  - `CHANGELOG.md`, `README.md` (status line only)
+- **Files deleted:** `assets/android-icon-background.png` (the adaptive background is now a solid colour).
+- **Unchanged:** the root layout, the schema, the migrations, the repositories, the app lock, backup, restore, export, import, the financial screens, the theme behaviour, `docs/ARCHITECTURE.md` and `CLAUDE.md`.
+- **Dependency:** `expo-splash-screen` ~58.0.16, installed with `npx expo install`. It's needed because the splash is set through its config plugin (the SDK 58 way); only the plugin configuration is used. The lockfile gained only that package. It's included in Expo Go.
+- **Decisions (owner-approved, Stage 1 D1–D10):**
+  - **D1, splash:** `expo-splash-screen`, configuration only. There's no `preventAutoHideAsync` call in the app and no root layout change. (The bundle contains `preventAutoHideAsync` from expo-router's own splash handling.)
+  - **D2, the mark:** Option B, the T monogram with two diagonal accent strokes, on a 120 × 120 design canvas:
+    - background `#4F46E5`;
+    - white T: bar `M29 38 H91`, stem `M60 38 V89`, width 12, round caps;
+    - accents `M29 79 L42 66` and `M78 67 L92 53`, width 7, round caps, `#C7D2FE` on the icon.
+  - **D3, generator:** committed, reproducible, Node built-ins only (`node:zlib`, `node:fs`, `node:path`, `node:url`, `node:buffer`). Run `node scripts/branding/generate-assets.mjs [folder]`; the default folder is `assets/`. It's not part of the app bundle.
+  - **D4, adaptive icon:** a solid `#4F46E5` background, and the background image removed.
+  - **D5, favicon:** replaced.
+  - **D6:** no root background configuration.
+  - **D7, About contents:** the monogram, the name, the version, the description, the developer, the license, the copyright and the repository link.
+  - **D8:** the version only, no build number.
+  - **D9:** About is the last Settings row. "More settings will appear here." is kept.
+  - **D10:** this entry, with actual results.
+- **Assets (generated; byte-identical on every run):**
+
+  | File | Size | Format | Content |
+  |---|---|---|---|
+  | `icon.png` | 1024 × 1024 | RGB, opaque | Full-bleed indigo, the mark at the design scale; no pre-rounded corners. |
+  | `android-icon-foreground.png` | 1024 × 1024 | RGBA, transparent | The mark, within the 66/108 safe circle (farthest pixel 282.7 px from the centre; the limit is 312.9 px). |
+  | `android-icon-monochrome.png` | 1024 × 1024 | RGBA | The complete mark in one colour (white), with the same shape as the foreground. |
+  | `splash-icon.png` | 1024 × 1024 | RGBA, transparent | An indigo `#4F46E5` T with `#818CF8` accents. |
+  | `splash-icon-dark.png` | 1024 × 1024 | RGBA, transparent | A light-indigo `#8B8CF8` T with `#6366F1` accents. |
+  | `favicon.png` | 48 × 48 | RGB, opaque | The icon design. |
+
+- **Splash (`app.json`, the `expo-splash-screen` plugin):**
+  - Light: `#FAFAF7` background with `splash-icon.png`. Dark: `#0F0F10` background with `splash-icon-dark.png`.
+  - `imageWidth` 160, `resizeMode` contain.
+  - On Android 12 and later, the mark (at most 68.2 dp from the centre at that width) stays inside the 96 dp circle the system shows.
+- **`app.json` (other changes):** none. The name, slug, scheme, version 1.0.0, package, orientation, `userInterfaceStyle`, `ios`, `web`, the expo-router plugin and `predictiveBackGestureEnabled` are unchanged. No `versionCode` was added. `npx expo config --type public` resolves these values as before. The new `app.json` SHA-256 is `a917d5ba7e6dfbc4a77c3b435b6b390241d593ac49abd779674d3f405806b3c7`.
+- **About (Settings → About):**
+  - **Contents:**
+    - the monogram (the splash image matching the theme; decorative, hidden from screen readers);
+    - "Tracker" (a heading);
+    - "Version" with the configured version;
+    - "A private, local-first tracker for expenses, income, lending and budgets.";
+    - "Developer: Darshan B M", "License: MIT License" and "Copyright © 2026 Darshan B M";
+    - the link `https://github.com/darshanbm26/tracker`.
+  - **The link:**
+    - React Native `Linking`, opened only on a tap, one request at a time;
+    - on failure, a polite message shows the address, nothing is logged, and nothing happens after leaving the screen;
+    - role, label and hint for screen readers, and a touch target of at least 44.
+  - **Version source:** `Constants.expoConfig.version` (from `expo-constants`) through `useAppInfo`. `src/lib/about.ts` accepts only a valid SemVer version; anything else shows "Unknown". The name falls back to "Tracker" when blank or longer than 40 characters. The screen has no hardcoded version. `expo-application` isn't used: in Expo Go it reports Expo Go's own version. For a standalone build the version comes from `app.json` at build time, so T9.2 must set it from the release tag.
+  - **Not included:** no network requests, update checks or analytics. The screen doesn't use the database.
+- **Verification actually performed (2026-12-24 IST, final run after the implementation):**
+  - **`npm test` (Jest):** 22/22 suites; 1,095 passed, 17 skipped (time-zone-specific), 0 failed, 1,112 total.
+    - The new `about.test.ts` (34 tests) covers: SemVer accepted and refused (including `v1.0.0`, leading zeros, overlong values and non-strings); the name and version fallbacks; the exact approved texts; and that `app.json` has a valid name and version.
+    - Coverage (written to the scratchpad): `about.ts` 100%; all files 98.98% of statements, 96.05% of branches.
+  - **Asset checks (scratchpad, an independent PNG decoder):** 33/33 passed:
+    - valid chunks and CRCs, sizes and colour types;
+    - the full-bleed corners of the icon and favicon;
+    - the safe-circle and splash-circle limits above;
+    - single-colour monochrome with the foreground's shape;
+    - only the expected colours in each splash image;
+    - the accents stay separate from the stem at 48 px.
+    Repeated runs of the generator, including one after the final checks, matched `assets/` byte for byte.
+  - **Contrast:**
+
+    | Pair | Contrast |
+    |---|---|
+    | T on the light splash | 6.01:1 |
+    | T on the dark splash | 6.57:1 |
+    | T on the icon | 6.29:1 |
+    | Accent on the dark splash | 4.29:1 |
+    | Accent on the icon | 4.22:1 |
+    | Accent on the light splash | 2.85:1 (decorative; the T carries the mark) |
+
+  - **Mask previews:** the circle, squircle and rounded-square masks, the 48 px sizes and both splash screens were generated in the scratchpad and inspected before the assets were replaced. No design change was needed.
+  - **Disposable-database harness (scratchpad):** 34/34 across 5 scenarios, each a separate process. It runs the real About and Settings screens, `useAppInfo`, the app lock and onboarding gates under real React 19.3, with stand-ins for `expo-constants` and `Linking`:
+    - **Settings:** the existing rows are unchanged and About is last, with its hint and icon. Repeated taps open `/about` once.
+    - **About:** shows the configured version (1.0.0) and the approved texts. Nothing opens without a tap. A tap opens the address exactly once, and a second tap while pending is ignored. A failure shows the message, and retrying clears it. A failure after leaving the screen causes no warning. The screen writes nothing to the database.
+    - **Configuration:** the dark theme shows the dark monogram. 1.0.1 is shown; `v1.0.0`, a missing version and a missing configuration show "Unknown".
+    - **Gates:** About is hidden while locked and after a 70-second relock, and shown after unlocking. The onboarding gate comes first.
+    - **Not shown by the harness:** Android, the native splash, the launcher icon and the real browser.
+  - **Regression:** the T8.3 import harness passed 144/144 and the T8.2 backup and restore harness 155/155. The T8.1 export harness passed 88/88 after one expected update to its exact list of Settings rows, which now ends with About.
+  - **Static checks:** `npm run typecheck` and `npm run lint` pass. `npm run format:check` passes (run after this entry and the README change).
+  - **Expo:** `npx expo-doctor`: 20/20 checks passed.
+  - **Android export:** `npx expo export --platform android` (into the scratchpad) succeeded; the Hermes bundle is 4.1 MB. It contains the About strings.
+  - **Dependency audit:** `npm audit` reports 29 advisories (24 moderate, 5 high, 0 critical) before and after, with the same packages. None concerns `expo-splash-screen`. `npm audit fix` wasn't run.
+  - **Git (read-only):** `git diff --check` and the whitespace checks of the new files are clean.
+  - **Not done by Claude:** no native build, no device or Expo Go run. The native splash and launcher icon haven't been verified anywhere. Expo Go shows its own splash and icon, not the app's.
+- **Android verification by the owner (2026-12-24 IST, Expo Go, the owner's Android phone):** the owner reports that all 22 checklist items passed. These are the owner's reported results, not tests Claude performed; no other details were reported, so none are recorded here.
+  - **Branding:** the owner approved the Option B mark (the T monogram with two diagonal accent strokes).
+  - **Navigation:** Settings → About and back worked.
+  - **About contents:** the Tracker monogram, the app name and version 1.0.0 were shown, as were the description, developer, license and copyright.
+  - **Link:** the GitHub link opened in the browser, and returning to the app worked.
+  - **Appearance and accessibility:** light and dark themes, font scaling, scrolling and TalkBack were checked.
+  - **No regressions:** existing financial data and the Home screen were unaffected.
+  - **App lock:** authentication after the app was in the background worked.
+  - **Acceptance:** the owner accepted T9.1.
+  - **Not covered by Expo Go:** the native splash, the launcher icon and the app name on the home screen (see Pending).
+- **Known limitations:**
+  - **No Theme setting:** Section 10 lists **Theme** in Settings (the `theme` key is `system`/`light`/`dark`), but there is no manual Theme setting yet; the app follows the system theme. T9.1 neither adds one nor claims it. The gap remains open.
+  - **Expo Go:** the splash, the launcher icon, the adaptive and monochrome icons and the app name on the home screen appear only in a standalone build.
+  - **Version:** the build number isn't shown. The version comes from `app.json` at build time.
+  - **The light-splash accent:** its contrast is 2.85:1 (decorative).
+  - **Dependency audit:** the 29 existing advisories (24 moderate, 5 high) remain outstanding; T9.1 added none.
+  - **Excel conversion:** the separate Excel-to-CSV conversion script remains deferred.
+- **Pending:**
+  - **Standalone APK branding checks (T9.2, signed APK):**
+    - the launcher icon and its adaptive masks, and the name "Tracker" under the icon;
+    - the Android monochrome themed icon (Android 13 or later);
+    - the native light and dark splash screens;
+    - no startup flash, and the app lock's privacy at startup;
+    - About showing the version derived from the release tag.
+  - **Release checks still open from earlier tasks (T9.2):**
+    - Android scrypt performance, and final approval of the encryption parameters (N = 2^16, r = 8, p = 1);
+    - an isolated Android wipe-and-restore;
+    - the app lock during restore;
+    - backup, restore and import compatibility on the signed APK (the picker, Downloads and Drive);
+    - a review of native permissions and dependencies;
+    - the APK size, and data kept when updating;
+    - the Excel conversion script, deferred until the owner provides the workbook's structure or a fictional sample and approves the work.
+  - **Git:** commit, push, pull request and merge, by the owner.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 6 files created, 11 modified, 1 deleted, as listed above; nothing staged. The checksums of `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged. There is no `coverage/` folder in the repository. No Git operations were run.
+- **Architecture compliance:**
+  - **Layers:** screen → hook (`useAppInfo`), and `src/lib/about.ts` stays pure. About doesn't use the database.
+  - **No schema or migration change.**
+  - **Expo Go:** the app stays compatible.
+  - **Protected files:** `docs/ARCHITECTURE.md` and `CLAUDE.md` are unchanged.
+
 ### T8.3 — Import from template
 
-- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android) and by the owner's Android testing in Expo Go (all 35 checklist items passed, below), and accepted by the owner. Section 13's M8 line for this task ("importing the template file creates the expected rows") is met: by the disposable-database harness with the fictional example file, and by the owner's import of that file on Android. **Pending:** the Git commit, push, pull request and merge, by the owner.
+- **Status:** Implemented, verified by the automated checks below (Node and Jest, not Android) and by the owner's Android testing in Expo Go (all 35 checklist items passed, below), and accepted by the owner. Section 13's M8 line for this task ("importing the template file creates the expected rows") is met: by the disposable-database harness with the fictional example file, and by the owner's import of that file on Android. Committed and merged by the owner: commit `4a14558`, pull request #17, merge commit `85fcad7` on `main`.
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t8-3-csv-import` (from `3ef6169`)
 - **Files created:**
@@ -166,7 +308,7 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 - **Pending:**
   - **The T8.2 release checks (T9.2)**, still open: KDF timing and approval of the scrypt parameters (N = 2^16, r = 8, p = 1), a destructive restore on an isolated profile, and the picker, Downloads and Drive on the signed APK. The signed-APK picker check now covers CSV import too.
   - **The Excel conversion script** (D20): deferred until the owner provides the workbook's structure, or a fictional sample, and approves the work.
-  - **Git:** commit, push, pull request and merge, by the owner.
+  - **Git:** done by the owner: commit `4a14558` (12 files: 7 added, 5 modified), pull request #17, merge commit `85fcad7`.
 - **Final file scope (read-only `git status`, 2026-12-24 IST):** 7 files created, 5 modified, 0 deleted, as listed above; nothing staged. The checksums of `docs/ARCHITECTURE.md`, `CLAUDE.md` and `app.json` are unchanged. There is no `coverage/` folder in the repository. No Git operations were run.
 - **Architecture compliance:**
   - **Layers:** screens → hooks → repositories, and `src/lib` stays pure.
