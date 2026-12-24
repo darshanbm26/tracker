@@ -243,7 +243,10 @@ jobs:
           EOF
           ndk=$(node "$RUNNER_TEMP/read-catalog.mjs" ndkVersion)
           build_tools=$(node "$RUNNER_TEMP/read-catalog.mjs" buildTools)
-          echo "BUILD_TOOLS_DIR=$ANDROID_HOME/build-tools/$build_tools" >> "$GITHUB_ENV"
+          # Used below in this step; GITHUB_ENV makes it available to the
+          # later signing and verification steps only.
+          export BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/$build_tools"
+          echo "BUILD_TOOLS_DIR=$BUILD_TOOLS_DIR" >> "$GITHUB_ENV"
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$sdkmanager" ] || { echo "::error::sdkmanager not found"; exit 1; }
           # The runner image doesn't include this NDK version; install exactly

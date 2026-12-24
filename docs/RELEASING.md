@@ -134,6 +134,8 @@ Never paste the Base64 text, the passwords or the keystore into chats, issues, c
    git push origin v1.0.0
    ```
    Don't use `git push --tags`, which pushes every local tag.
+
+   **Tag the current head of `main`**, right after `git pull --ff-only`, and don't merge changes to `.github/workflows/` into `main` while a release is running. GitHub's release API refuses to create or publish a release from a commit whose `.github/workflows/` files differ from `main` when the request uses the workflow's own token (`GITHUB_TOKEN`), which can't be given that permission. The publish job would then fail with 404 or 403.
 3. Watch **Actions → Release**. If you added a required reviewer, approve the `release` environment when asked.
 4. When it finishes, the release appears under **Releases** with:
    - the APK and its `.sha256` file;
@@ -156,6 +158,8 @@ The Android `versionCode` is the workflow run number (`github.run_number`). Each
 
 It checks this before creating the draft and again just before publishing.
 
+**A re-run uses the same commit and the same workflow file.** If the failure was in the workflow itself, a re-run fails again. Fix it in `main`, then, if the tag never produced a release, move to a fresh tag as described under [Troubleshooting](#troubleshooting).
+
 **Examples:**
 - A run for `v1.0.1` failed and nothing newer was published: re-running it is fine.
 - `v1.0.2` was published in the meantime: re-running `v1.0.1` is refused.
@@ -175,6 +179,8 @@ It checks this before creating the draft and again just before publishing.
 | "not signed with the expected certificate" | The keystore secret and the fingerprint variable don't belong together. Check both against your backup (step 3). Never change the key of a published app. |
 | "Unexpected permissions" | A dependency added a permission. The log shows its origin. Decide whether it's needed (with a code review) before releasing. |
 | Gradle, SDK, NDK or JDK errors | Open the failed step's log. The workflow installs the NDK and build-tools that React Native declares, and uses Temurin JDK 17. Fix the cause in a pull request, then release a new tag. |
+| Publishing fails with 404 or 403 when creating or publishing the release | The tagged commit's `.github/workflows/` files differ from `main` (see [Releasing a version](#releasing-a-version)). If no release was published, delete the draft if one exists, delete the tag, and tag the current head of `main` again. |
+| The workflow itself failed (for example a script error), and no release or draft exists | A re-run would use the same broken workflow file. Merge the fix into `main`. Confirm on the Releases page that the version was never published (no release, no draft). Then delete the tag (`git push origin --delete vX.Y.Z` and `git tag -d vX.Y.Z`) and tag the current head of `main` with the same version. The new run gets a new, higher run number. Never do this for a version that was published or shared. |
 | A waiting run was cancelled | Re-run it from the Actions page, or push the tag again after deleting the unreleased tag. |
 
 ## Installing and updating on the phone

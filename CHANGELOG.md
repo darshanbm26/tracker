@@ -8,10 +8,85 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T9.2-F1 — Fix the release workflow's `BUILD_TOOLS_DIR` failure
+
+- **Status:** Implemented and verified by the scratch regression tests and workflow checks below. **Not yet run on GitHub Actions.** T9.2's acceptance remains **pending**.
+  - **Pending, by the owner:** review; the Git commit, push, pull request and merge; then the `v1.0.0` retry (below) and Android testing.
+- **Date:** 2026-12-24 (IST)
+- **Branch:** `fix/t9-2-release-workflow` (from `304d6f4`)
+- **Release #1 (`v1.0.0`), as reported by the owner:**
+  - The first release run failed in the build job's **Build the release APK unsigned** step. Gradle had finished ("BUILD SUCCESSFUL in 7m 42s", "568 actionable tasks: 568 executed").
+  - The step then stopped with `BUILD_TOOLS_DIR: unbound variable` (exit code 1).
+  - Signing and everything after it were skipped. No artifact, release or draft was created by that run; the owner is to confirm this on GitHub before the retry.
+  - The `v1.0.0` tag is annotated (`f097e53`) and points to `304d6f4`.
+- **Root cause (confirmed):**
+  - The step wrote `BUILD_TOOLS_DIR` to `$GITHUB_ENV`, then used it in the **same** step (`"$BUILD_TOOLS_DIR/zipalign"`) under `set -u`.
+  - `$GITHUB_ENV` only applies to *later* steps.
+  - T9.2's scratch tests ran only that step's embedded Node scripts, never the step's shell itself, so they missed it.
+- **What the failure shows works on the real runner:** the step had already passed its checks before the failing line:
+  - removing debug signing from the release build type;
+  - the NDK and build-tools install;
+  - exactly one `app-release-unsigned.apk`;
+  - a non-empty R8 `mapping.txt`;
+  - `apksigner` rejecting the unsigned APK as unsigned.
+- **Files modified:**
+  - `.github/workflows/release.yml`
+  - `docs/RELEASING.md`
+  - `CHANGELOG.md`
+- **Files created or deleted:** none. **Dependencies:** none.
+- **The fix (`release.yml`, one step):**
+  - **Before:** `echo "BUILD_TOOLS_DIR=$ANDROID_HOME/build-tools/$build_tools" >> "$GITHUB_ENV"`
+  - **After:** `export BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/$build_tools"`, then `echo "BUILD_TOOLS_DIR=$BUILD_TOOLS_DIR" >> "$GITHUB_ENV"`, with a comment.
+  - Nothing else changed: strict Bash handling, signing, APK verification and the release-order checks are as before.
+- **`docs/RELEASING.md`:**
+  - **Tagging precaution:** tag the current head of `main`, and don't merge workflow changes while a release runs. Evidence: GitHub's REST docs for **Create a release** and **Update a release** say that if the target commit "adds or modifies any file under .github/workflows/ relative to the repository's default branch", the token needs workflow permission, and "The GITHUB_TOKEN available to GitHub Actions cannot be authorized for this" (404 or 403).
+  - **Re-runs:** a re-run uses the same commit and workflow file.
+  - **Two troubleshooting rows:**
+    - a 404 or 403 when publishing;
+    - a failed workflow with no release or draft: merge the fix, confirm the version was never published, delete the tag and re-tag the head of `main`, never for a published or shared version.
+- **Verification actually performed (2026-12-24 IST):**
+  - **Regression tests (`node --test`, scratch, 5/5 passed):**
+    - **How they run:** they execute the workflow's **actual** `run:` scripts as the runner does (`bash --noprofile --norc -eo pipefail`). The environment combines the workflow, job and step `env`, and `$GITHUB_ENV` is applied only to later steps.
+    - **Stand-ins:** `sdkmanager`, `gradlew` (creates an unsigned APK and `mapping.txt`), `zipalign` and `apksigner`, plus the T9.2 scratch-prebuild `build.gradle`. Signing material is fictional random bytes; no real secrets or keystore were used.
+    1. **The committed workflow** fails with `BUILD_TOOLS_DIR: unbound variable` after Gradle, and `zipalign` never runs. This reproduces Release #1.
+    2. **The fixed step** succeeds:
+       - `$GITHUB_ENV` holds `BUILD_TOOLS_DIR=<sdk>/build-tools/37.0.0`;
+       - `sdkmanager` installs `ndk;27.1.12297006` and `build-tools;37.0.0`;
+       - `zipalign -P 16 -f 4 <unsigned> $RUNNER_TEMP/apk/aligned.apk` runs, after the unsigned check;
+       - the release build type has no `signingConfig`, and the debug build type keeps its key.
+    3. **The signing step:**
+       - it fails with `unbound variable` if `$GITHUB_ENV` isn't applied, and succeeds when it is;
+       - passwords go only through `--ks-pass env:…` and `--key-pass env:…`, with v4 signing off;
+       - no fictional password or Base64 text appears on any command line or in the output;
+       - the keystore is mode 600 in a 700 folder, which is removed afterwards;
+       - the cleanup step runs cleanly;
+       - an empty secret fails before signing.
+    4. **Missing build-tools** still fails the step, without an unbound-variable error. Strict mode is kept.
+    - **Plus:** only that one step differs from the committed workflow, and the `set -u` count and `shell: bash` default are unchanged.
+    - **A harness bug, not a workflow problem:** an early run failed because my secret-substitution pattern didn't match the digits in `ANDROID_KEYSTORE_BASE64`. The step correctly refused the unsubstituted placeholder as invalid Base64. I fixed the pattern.
+  - **Variable scan:** 24 `run:` steps, 0 findings: no unset variables, and no value read in the same step that writes it to `$GITHUB_ENV`. The same scan flags the committed version (`BUILD_TOOLS_DIR`).
+  - **Other checks:**
+    - actionlint 1.7.12 with ShellCheck 0.12.0: no findings;
+    - Prettier on the workflow passes;
+    - `git diff --check` is clean.
+  - **Not run, by decision:** the full application test suite (no app code changed), and no native Android build.
+- **Remaining risks (unchanged; not addressed here):**
+  - **Unverified until a real run:** the exact output of `apksigner verify --print-certs` and `apkanalyzer`, and the permission allowlist. All fail closed.
+  - **Error messages only:** two diagnostic messages could be misleading in rare failures.
+  - **Upload:** the publish job's `gh api` upload to `uploads.github.com` is supported in GitHub CLI 2.106.0 (source checked) but hasn't run yet.
+- **Retry plan for `v1.0.0`** (conditionally approved by the owner, all done by the owner):
+  1. Merge this fix.
+  2. Confirm `v1.0.0` was never published or shared, and that no release or draft exists.
+  3. Delete the tag on GitHub and locally.
+  4. Tag the current head of `main` as `v1.0.0` and push only that tag.
+
+  A re-run of Release #1 would fail again, because it uses `304d6f4`'s workflow file. The new run gets a higher run number, which becomes the versionCode.
+- **Final file scope (read-only `git status`, 2026-12-24 IST):** 3 files modified (`.github/workflows/release.yml`, `docs/RELEASING.md`, `CHANGELOG.md`); nothing staged. No Git operations were run.
+
 ### T9.2 — GitHub Actions release workflow + signing secrets
 
-- **Status:** Implemented, and verified by the automated checks below (local and scratch only). **Not yet run on GitHub Actions; no APK has been built, signed or installed.** Section 13's acceptance (tag `v1.0.0` produces a signed arm64 APK on GitHub Releases that installs on the phone and keeps its data when updated to `v1.0.1`) is **not met yet**.
-  - **Pending, by the owner:** signing-key setup, GitHub configuration, review, the Git commit, push, pull request and merge, the first tag, and Android testing (below).
+- **Status:** Implemented, verified by the automated checks below, and committed and merged by the owner: commit `9bc120d`, pull request #19, merge commit `304d6f4` on `main`. Release #1 (`v1.0.0`) then failed in the build job; see **T9.2-F1** above. No APK has been published or installed yet. Section 13's acceptance (tag `v1.0.0` produces a signed arm64 APK on GitHub Releases that installs on the phone and keeps its data when updated to `v1.0.1`) is **not met yet**.
+  - **Pending:** the corrected release (T9.2-F1) and Android testing (below).
 - **Date:** 2026-12-24 (IST)
 - **Branch:** `feature/t9-2-release-workflow` (from `c500387`)
 - **Files created:**
@@ -196,7 +271,7 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
     - optionally turn on release immutability;
     - confirm on GitHub that there are no existing `v*` tags or releases.
   - **First release:**
-    - review, commit, push and merge;
+    - review, commit, push and merge (done: `9bc120d`, PR #19, merge `304d6f4`);
     - push `v1.0.0`;
     - record the actual run, APK size, permissions, exported components and checksums.
   - **Android checks on the signed APK** (`docs/RELEASING.md`, checklist):
