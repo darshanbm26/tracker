@@ -189,9 +189,14 @@ jobs:
           grep -qx 'android.enableMinifyInReleaseBuilds=true' "$props" || fail 'R8 minify is not enabled'
           grep -qx 'android.enableShrinkResourcesInReleaseBuilds=true' "$props" || fail 'resource shrinking is not enabled'
           grep -q 'android:allowBackup="false"' "$manifest" || fail 'allowBackup is not false'
-          for p in SYSTEM_ALERT_WINDOW VIBRATE READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE READ_MEDIA_IMAGES DETECT_SCREEN_CAPTURE INTERNET; do
+          for p in SYSTEM_ALERT_WINDOW VIBRATE READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE READ_MEDIA_IMAGES INTERNET; do
             grep -q "android.permission.$p\" tools:node=\"remove\"" "$manifest" || fail "android.permission.$p is not blocked"
           done
+          # expo-screen-capture calls Activity.registerScreenCaptureCallback at startup on
+          # Android 14+, which needs this install-time permission (T9.2-F3).
+          if grep -q 'android.permission.DETECT_SCREEN_CAPTURE" tools:node="remove"' "$manifest"; then
+            fail 'android.permission.DETECT_SCREEN_CAPTURE must not be blocked: expo-screen-capture needs it at startup on Android 14+.'
+          fi
           echo 'Generated project: version, architecture, R8, shrinking, allowBackup and blocked permissions are as configured.'
 
       - name: Build the release APK unsigned
@@ -362,20 +367,28 @@ jobs:
           [ "$("$analyzer" manifest version-code "$apk")" = "$GITHUB_RUN_NUMBER" ] || fail 'Wrong versionCode.'
           [ "$("$analyzer" manifest debuggable "$apk")" = 'false' ] || fail 'The release APK is debuggable.'
           "$analyzer" manifest permissions "$apk" | sort -u > "$RUNNER_TEMP/permissions.txt"
-          printf '%s\n' android.permission.USE_BIOMETRIC android.permission.USE_FINGERPRINT \
+          # The exact permission set (T9.2-F3): nothing extra and nothing missing.
+          # DETECT_SCREEN_CAPTURE: expo-screen-capture at startup on Android 14+.
+          # USE_BIOMETRIC, USE_FINGERPRINT: app lock. The receiver permission: AndroidX.
+          printf '%s\n' android.permission.DETECT_SCREEN_CAPTURE android.permission.USE_BIOMETRIC android.permission.USE_FINGERPRINT \
             "$APP_PACKAGE.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" | sort -u > "$RUNNER_TEMP/allowed.txt"
+          echo "APK permissions: $(tr '\n' ' ' < "$RUNNER_TEMP/permissions.txt")"
           unexpected=$(comm -23 "$RUNNER_TEMP/permissions.txt" "$RUNNER_TEMP/allowed.txt")
+          missing=$(comm -13 "$RUNNER_TEMP/permissions.txt" "$RUNNER_TEMP/allowed.txt")
           if [ -n "$unexpected" ]; then
             echo "::error::Unexpected permissions: $(echo "$unexpected" | tr '\n' ' ')"
-            report=$(find android/app/build/outputs/logs -name 'manifest-merger*release*report*.txt' 2> /dev/null | head -n 1)
+            report=$(find android/app/build/outputs/logs -name 'manifest-merger*release*report*.txt' 2> /dev/null | head -n 1 || true)
             if [ -n "$report" ]; then
               while read -r permission; do
                 echo "Origin of $permission (manifest merger report):"
                 grep -F -A 3 "$permission" "$report" || true
               done <<< "$unexpected"
             fi
-            exit 1
           fi
+          if [ -n "$missing" ]; then
+            echo "::error::Required permissions missing from the APK: $(echo "$missing" | tr '\n' ' ')(check android.blockedPermissions in app.json and docs/RELEASING.md)."
+          fi
+          [ -z "$unexpected$missing" ] || exit 1
           "$analyzer" manifest print "$apk" > "$RUNNER_TEMP/manifest.xml"
           node --input-type=module - "$RUNNER_TEMP/manifest.xml" <<'EOF'
           import { readFileSync } from 'node:fs';
