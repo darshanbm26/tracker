@@ -8,7 +8,113 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T9.2-F3 — Fix the standalone Android startup crash (`DETECT_SCREEN_CAPTURE`)
+
+- **Status:** Implemented and verified by the automated checks below (Node, Jest and scratch workflow tests; no Android device). **Not yet built on GitHub Actions or tested on a phone.** T9.2's final release acceptance remains **pending**.
+  - **Pending, by the owner:** review; the Git commit, push, pull request and merge; the `v1.0.1` release; then the phone checklist (below).
+- **Date:** 2026-12-25 (IST)
+- **Branch:** `fix/t9-2-android-startup-crash` (from `b1b93e6`)
+- **Release #3 (`v1.0.0`), as reported by the owner:**
+  - The run built, signed, verified and published `v1.0.0`.
+  - The APK installs on the owner's Samsung Galaxy M34 (Android 16, arm64) but crashes right after the splash screen, every time. Clearing cache or data and force-stopping didn't help.
+  - **ADB, three crashes with the same exception:** process uptime 1–2 s, thread `mqt_v_js`, `Fatal signal 6 (SIGABRT)`, `com.facebook.react.common.JavascriptException: [runtime not ready]: Error: Exception in HostFunction: Permission Denial: registerScreenCaptureObserver requires android.permission.DETECT_SCREEN_CAPTURE`.
+  - The `v1.0.0` tag is annotated (`df3902d`) and points to `b1b93e6`. It and the published release are not changed by this task.
+- **Root cause (confirmed in the installed source and the Android SDK):**
+  - **`expo-screen-capture` 58.0.6, `ScreenCaptureModule.kt`:** on Android 14+ (API 34), its `OnCreate` always creates an `Activity.ScreenCaptureCallback` and calls `registerScreenCaptureCallback`, whether or not the app listens for screenshots.
+  - **The SDK:** Android 36's `annotations.zip` marks `Activity.registerScreenCaptureCallback` (and `unregister…`) with `@RequiresPermission("android.permission.DETECT_SCREEN_CAPTURE")`, and `api-versions.xml` dates both, and the permission, to API 34.
+  - **Why at startup:** `src/hooks/useAppLock.ts` imports `expo-screen-capture` at module level. The library's JS calls `requireNativeModule('ExpoScreenCapture')` on import, which creates the module and runs `OnCreate` while the bundle is still loading ("runtime not ready"). So it happens before onboarding, whatever the app-lock setting.
+  - **Why the permission was missing:**
+    - the library's own manifest declares it (`<uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" android:minSdkVersion="34" />`);
+    - T9.2 (D10) had added it to `android.blockedPermissions`, so prebuild wrote `tools:node="remove"`;
+    - Release #3's permission check confirmed the published APK didn't contain it.
+  - **Which devices crash:** every Android 14+ device. Android 13 and below take the other branch, a content observer that needs no permission.
+  - **Why Expo Go didn't catch it:** most likely Expo Go declares the permission itself. Not verified.
+  - **The permission** is install-time with protection level `normal` (Android's `Manifest.permission` reference and its Android 14 screenshot-detection guide). It's granted at install with no prompt. It only reports that a screenshot was taken while Tracker is visible: no access to images, storage or media. Tracker never subscribes to that event.
+- **Files modified:**
+  - `app.json`
+  - `.github/workflows/release.yml`
+  - `docs/RELEASING.md`
+  - `CHANGELOG.md`
+- **Files created:** `__tests__/appConfig.test.ts`. **Deleted:** none. **Dependencies and `package-lock.json`:** unchanged. No application code, database or architecture changes.
+- **The fix:**
+  - **`app.json`:** remove only `android.permission.DETECT_SCREEN_CAPTURE` from `android.blockedPermissions`. The six other blocks stay: `SYSTEM_ALERT_WINDOW`, `VIBRATE`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES` and `INTERNET`. Nothing new is declared: the library's own manifest supplies the permission.
+  - **`release.yml`, "Check the generated project":** require the six blocks, and fail if `DETECT_SCREEN_CAPTURE` is blocked.
+  - **`release.yml`, "Verify the signed APK":**
+    - The APK must hold **exactly** `DETECT_SCREEN_CAPTURE`, `USE_BIOMETRIC`, `USE_FINGERPRINT` and `com.darshanbm26.tracker.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`.
+    - The step logs the APK's permission names, then reports unexpected **and** missing permissions together, with the manifest-merger origin for extras, before failing.
+    - The merger-report lookup is now non-fatal (`|| true`). Under `-eo pipefail` a missing log folder made `find` stop the step before any later diagnostic. This only affected diagnostics; it never let a bad APK pass.
+    - Signing, certificate, ABI, version, R8 and shrinking, checksum and publication checks are unchanged.
+  - **`docs/RELEASING.md`:**
+    - a troubleshooting row for "Required permissions missing from the APK" and "DETECT_SCREEN_CAPTURE must not be blocked";
+    - the Android checklist now lists the install-time permissions (still no prompts).
+  - **`__tests__/appConfig.test.ts` (9 tests):**
+    - `app.json` blocks none of the permissions needed at startup, and keeps the six blocks;
+    - the v1.0.0 list is rejected ("DETECT_SCREEN_CAPTURE is blocked");
+    - dropping each of the six blocks is rejected (6 tests);
+    - a missing `blockedPermissions` is rejected.
+- **Audit of the other blocked permissions:** I checked all `src/main` manifests, all 15 prebuilt AARs, and the Kotlin/Java sources of every native module the app loads. No startup or used code path needs a blocked permission:
+  - **Storage and media:** only `expo-screen-capture`'s Android ≤13 screenshot listener (it checks, then logs) and `expo-file-system`'s external-path checks use them. Tracker uses `Paths.cache` and picker `content://` URIs.
+  - **`INTERNET`:** download and upload only, which Tracker doesn't use. The fetch module's `OnCreate` only sets a cookie jar.
+  - **`VIBRATE`:** only React Native's `Vibration` API, unused by the app and its JS dependencies.
+  - **`SYSTEM_ALERT_WINDOW`:** the dev-support overlay (debug builds only).
+- **Verification actually performed (2026-12-25 IST):**
+  - **Generated-project check (8/8 as expected):** the edited workflow's real version, prebuild and check steps (`bash --noprofile --norc -eo pipefail`, tag `v1.0.1`, run number 42) in disposable copies of the working tree. Expo prebuild only; no Gradle.
+    - **Corrected `app.json`:** passes. The generated manifest blocks the six, keeps `USE_BIOMETRIC` and `USE_FINGERPRINT`, and has no `DETECT_SCREEN_CAPTURE` entry.
+    - **The v1.0.0 `app.json`** (from `git show HEAD:app.json`): fails with "must not be blocked".
+    - **Each of the six blocks removed:** fails with "android.permission.<name> is not blocked".
+  - **"Verify the signed APK" on fictional APKs (33/33 as expected):**
+    - **Tools:** the real `aapt2`, `zipalign` and `apksigner` 37.0.0, and `apkanalyzer` 12.0.
+    - **APKs:** built from manifests shaped like Tracker's (package `com.example.fictionaltracker`, the library's `minSdkVersion="34"` attribute included).
+    - **Keys:** new disposable fictional keys. The password lived only in one shell's environment and was passed as `env:`. No real key, secret or keystore was used or accessed.
+    - **Permissions (9):**
+      - exactly the four → passes;
+      - missing `DETECT_SCREEN_CAPTURE`, `USE_BIOMETRIC`, `USE_FINGERPRINT` or the receiver permission → fails with "Required permissions missing" naming it;
+      - extra `INTERNET` or `READ_MEDIA_IMAGES` → fails with "Unexpected permissions";
+      - an extra and a missing permission → both reported;
+      - with a manifest-merger report present, the extra permission's origin is printed.
+    - **T9.2-F2 certificate fixtures, real APKs (9),** re-signed on the four-permission APK with disposable keys:
+      - pass: the correct certificate; the fingerprint variable in uppercase with colons; v2 only;
+      - rejected: a wrong certificate; a malformed or empty variable; two signers; key rotation (`V3.1`/`V3.0`, two certificates); an unsigned APK.
+    - **T9.2-F2 synthetic `apksigner` output (14):** all as before (3 accepted, 11 rejected).
+    - **Plus:** an original F2 APK without `DETECT_SCREEN_CAPTURE` passes the certificate checks, then fails with "Required permissions missing".
+    - **Harness corrections, not workflow problems:**
+      - one run's filter dropped the merger report's `uses-permission#…` line;
+      - one expectation had a mistyped path.
+      - The workflow's output was correct both times; I fixed the harness and reran the full matrix.
+  - **Jest:**
+    - **Full suite:** 23 suites, 1,104 passed, 17 skipped (the existing timezone-specific tests), 0 failed. Coverage written outside the repository.
+    - **The new test file:** 9/9.
+    - **Negative check, with the tracked `app.json` untouched:** a one-off Jest config mapped `../app.json` to a scratch copy of the v1.0.0 file. "does not block a permission needed at startup, and keeps the six blocks" then fails with `android.permission.DETECT_SCREEN_CAPTURE is blocked`; the other 8 pass.
+  - **Other checks:**
+    - `npm run typecheck` passes;
+    - `npm run lint`: 0 problems;
+    - `npx prettier --check .` passes;
+    - `npx expo-doctor`: 20/20 checks passed;
+    - actionlint 1.7.12 with ShellCheck 0.12.0: no findings, plus ShellCheck on both extracted steps;
+    - `git diff --check` is clean;
+    - the `docs/ARCHITECTURE.md` and `CLAUDE.md` checksums are unchanged.
+  - **The new test, first draft:** it also read the library's Android manifest with Node's `fs`. Typecheck failed because the project has no Node type definitions, and adding them would be a dependency change, so I removed that check. The workflow's exact-set check on the final APK covers it.
+  - **Not run, by decision:** no native Android build, and no device test.
+- **Remaining risks:**
+  - **The merge result:** the real merged manifest (the library's declaration in the APK) is only proven by the next CI run. The two-sided permission check fails the build if it's wrong.
+  - **On the phone:** the crash fix can only be confirmed on the owner's phone.
+  - **Future upgrades:** an `expo-screen-capture` upgrade that changes its permissions fails the exact-set check until reviewed.
+- **Phone checklist for `v1.0.1`** (owner):
+  1. It installs as an update over v1.0.0: same package and certificate, higher versionCode, no uninstall.
+  2. It starts past the splash screen.
+  3. Fresh onboarding completes.
+  4. A cold start works with app lock off and with it on.
+  5. Unlock works with biometrics and with the device PIN.
+  6. While locked, screenshots are blocked and the recent-apps preview is blank, including after rotation and a theme change.
+  7. App info shows no storage, media or network permission, and nothing prompts.
+  8. The remaining `docs/RELEASING.md` checklist.
+
+  v1.0.0 crashed before it could create any data, so there was no data on the phone to lose.
+- **Final file scope (read-only `git status`, 2026-12-25 IST):** 4 files modified (`app.json`, `.github/workflows/release.yml`, `docs/RELEASING.md`, `CHANGELOG.md`) and 1 untracked (`__tests__/appConfig.test.ts`); nothing staged. No Git operations were run.
+
 ### T9.2-F2 — Fix signed APK certificate verification
+
+- **Commit and merge (verified with read-only Git commands during T9.2-F3):** commit `c0aee68` (`fix(ci): parse apksigner 37 certificate digests in release verification`, parent `0e7abd2`; 3 files changed, 111 insertions, 3 deletions), pull request #21, merge commit `b1b93e6` on `main`. The merge's parents are `0e7abd2` and `c0aee68`, and its tree is identical to `c0aee68`'s (`892711d`). The `v1.0.0` retry from this fix, Release #3, published successfully but crashes on start on Android 14+ (see T9.2-F3).
 
 - **Status:** Implemented and verified by the scratch regression tests and workflow checks below. **Not yet run on GitHub Actions.** T9.2's final release acceptance remains **pending**.
   - **Pending, by the owner:** review; the Git commit, push, pull request and merge; then the `v1.0.0` retry (below) and the Android checks on the installed APK.
