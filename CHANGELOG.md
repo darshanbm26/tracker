@@ -8,7 +8,98 @@ Each task entry records: task ID and title (from Section 13 of `docs/ARCHITECTUR
 
 ## [Unreleased]
 
+### T9.2-F2 — Fix signed APK certificate verification
+
+- **Status:** Implemented and verified by the scratch regression tests and workflow checks below. **Not yet run on GitHub Actions.** T9.2's final release acceptance remains **pending**.
+  - **Pending, by the owner:** review; the Git commit, push, pull request and merge; then the `v1.0.0` retry (below) and the Android checks on the installed APK.
+- **Date:** 2026-12-25 (IST)
+- **Branch:** `fix/t9-2-apk-verification` (from `0e7abd2`)
+- **Release #2 (`v1.0.0`, second attempt), as reported by the owner:**
+  - The run built and signed the APK, then failed in the build job's **Verify the signed APK** step with `Error: Expected one signing certificate, found 0.`
+  - Before that line, these checks had passed on the runner: `apksigner verify`, "Verifies", a v2/v3 signature, "Number of signers: 1", and the format check on the fingerprint variable.
+  - Everything after it was skipped (alignment, ABI, manifest, permission and `app.config` checks, the artifact and the publish job), so no release or draft was created by that run. The owner is to confirm this on GitHub before the retry.
+  - The `v1.0.0` tag is annotated (`8cc1605`) and points to `0e7abd2`.
+- **Root cause (confirmed with the real tool):**
+  - Android Build Tools 37.0.0's `apksigner verify --verbose --print-certs` prints `V3.0 Signer: certificate SHA-256 digest: <64 lowercase hex>`.
+  - The workflow only matched the older format, `Signer #N certificate SHA-256 digest: <hex>`, so it extracted no digest. The AOSP `main` source still shows the older format; only the released tool showed the real one.
+  - **Evidence:** the same outputs captured below; and the workflow's **unmodified** step script, run against a fictional signed APK with the real tools, failed with exactly `Expected one signing certificate, found 0.`
+- **Tools used for the evidence and tests** (downloaded into a scratch folder outside the repo, checksums checked against Google's and Adoptium's published values):
+  - Android Build Tools 37.0.0 (`build-tools_r37_linux.zip`, `Pkg.Revision=37.0.0`): `apksigner`, `zipalign`, `aapt2`.
+  - Android SDK Command-line Tools 12.0 (the runner image's version): `apkanalyzer`.
+  - Temurin JRE 17.0.21.1, Android platform 36 (`android.jar`), and Ubuntu noble `unzip` 6.0-28ubuntu4.1.
+  - **Real `apksigner` 37.0.0 certificate labels:**
+    - minSdk 24, v2 + v3 (Tracker's case): `V3.0 Signer:`;
+    - v2 only: `V2 Signer:`;
+    - two signers: `V2 Signer #1:` and `V2 Signer #2:`, with "Number of signers: 2";
+    - key rotation: "Number of signers: 1", but two different certificates, `V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) …` and `V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) …`.
+    - Each signer also prints a `public key SHA-256 digest:` line, which must not be read as the certificate.
+- **Files modified:**
+  - `.github/workflows/release.yml`
+  - `docs/RELEASING.md`
+  - `CHANGELOG.md`
+- **Files created or deleted:** none. **Dependencies:** none. No application code, database or architecture changes.
+- **The fix (`release.yml`, the **Verify the signed APK** step only):**
+  - **Diagnostics:** the log shows only public values: "Verifies", the scheme results, the signer count and the certificate SHA-256 digests. Certificate subject names (DN), key details, SHA-1/MD5 digests and secrets are never printed (checked: none appear in the step's log).
+  - **Every** line containing `certificate SHA-256 digest:` must match exactly one of two formats:
+    - the 37.0.0 format, `V<n>[.<n>] Signer: [(minSdkVersion=…, maxSdkVersion=…) ]certificate SHA-256 digest: <64 lowercase hex>`;
+    - the older `Signer #1 certificate SHA-256 digest: <hex>`.
+    - Anything else fails the release and is printed: uppercase or colon-separated hex, a wrong length, CR characters, trailing text, a second signer (`… Signer #2`), a source stamp, a hybrid-scheme label.
+  - No certificate line at all also fails the release.
+  - Every extracted digest must be the same certificate. Two different certificates (key rotation, or schemes signed differently) fail the release.
+  - The digest compared is always the one `apksigner` reported, against the normalised `ANDROID_SIGNING_CERT_SHA256`. On a mismatch both public fingerprints are printed, and the message keeps the wording "not signed with the expected certificate" that `docs/RELEASING.md` refers to.
+  - **Unchanged:** `apksigner verify`, "Verifies", the v2/v3 requirement, "Number of signers: 1", the fingerprint variable's format check, and every later check (alignment, ABI, `apkanalyzer` manifest values, permission allowlist, manifest rules, `app.config`, asset naming, checksums) and the publish job's release-order checks.
+- **`docs/RELEASING.md`:**
+  - **Key rotation is deliberately unsupported:** a note under "If the key is lost or leaked".
+  - **A troubleshooting row** for "Expected one signing certificate, found 2" and "Unrecognised apksigner certificate line": sign with the one permanent key only, and never loosen the check.
+- **Verification actually performed (2026-12-25 IST):**
+  - **How the tests run:**
+    - Every case runs the **actual edited** step script, extracted from `.github/workflows/release.yml` with `js-yaml`, under `bash --noprofile --norc -eo pipefail` as on the runner.
+    - Fictional values: `APP_PACKAGE=com.example.fictionaltracker`, `GITHUB_REF_NAME=v1.0.0`, `GITHUB_RUN_NUMBER=12`.
+    - **The fictional APK:**
+      - built with `aapt2 link` from a manifest shaped like Tracker's: the biometric permissions, the dynamic-receiver permission, `allowBackup="false"`, an exported launcher activity, an unexported `SharingFileProvider` with `grantUriPermissions`, and an exported `ProfileInstallReceiver` guarded by `DUMP`;
+      - contents: an `arm64-v8a` library, `classes.dex` and an `assets/app.config`;
+      - aligned with `zipalign -P 16 -f 4`, and signed with the workflow's `apksigner sign` options (v4 off) using disposable fictional keystores.
+    - No real key, secret, password or keystore was used or accessed.
+  - **Real APKs with the real tools (9/9 as expected):**
+    - **Correct certificate: passes the complete step.** That covers alignment ("Verification successful"), ABI `arm64-v8a`, the `apkanalyzer` application id, versionName, versionCode, debuggable, permissions and manifest checks, `app.config`, and the outputs `tracker-v1.0.0-build12-arm64-v8a.apk`, `.sha256`, size and certificate.
+    - The fingerprint variable in uppercase with colons is normalised, and passes.
+    - v2-only signing passes.
+    - Rejected: a wrong certificate; a malformed (63-character) or empty fingerprint variable; two signers ("Expected exactly one signer"); key rotation ("found 2"); an unsigned APK.
+  - **Synthetic `apksigner` output (14/14 as expected):** a stub `apksigner` prints the fixture; the real `zipalign`, `apkanalyzer` and `unzip` run as before.
+    - **Accepted:** the real 37.0.0 output; the older `Signer #1` format; v2 and v3 lines with the same certificate.
+    - **Rejected:**
+      - no certificate line;
+      - only a public-key digest line;
+      - uppercase hex, 63 characters, colons, a CR character, trailing text;
+      - a source stamp line;
+      - `V2 Signer #1/#2` lines (even with "Number of signers: 1");
+      - a hybrid-scheme label;
+      - v2 and v3 with different certificates.
+  - **Before the fix,** the same harness reproduced Release #2's error on every signed APK.
+  - **Other checks:**
+    - actionlint 1.7.12 (checksum verified) with ShellCheck 0.12.0: no findings, plus ShellCheck on the extracted step script;
+    - Prettier on the workflow and `docs/RELEASING.md` passes;
+    - `git diff --check` is clean;
+    - the `docs/ARCHITECTURE.md`, `CLAUDE.md` and `app.json` checksums are unchanged.
+  - **Not run, by decision:** the full application test suite (no app code changed), and no native Android build.
+- **Remaining risks:**
+  - **The permission allowlist runs for the first time against Tracker's real merged manifest.** A permission added by a library fails the release with its manifest-merger origin. Deciding on it is the owner's call; never a bypass.
+  - **Not yet run on GitHub:** the publish job's Releases API calls (draft, upload to `uploads.github.com`, publish). They fail with 404 or 403 if the tagged commit's workflow files differ from `main`, so tag the head of `main`.
+  - **Tested only on representative XML:** the manifest rules' parser, against the larger real Expo manifest.
+  - **By design:** a future build-tools release that changes `apksigner`'s output format fails the release closed, and needs a reviewed workflow change.
+- **Retry plan for `v1.0.0`** (all done by the owner):
+  1. Merge this fix.
+  2. Confirm on GitHub that `v1.0.0` has no release or draft and was never shared.
+  3. Run `git checkout main && git pull --ff-only`.
+  4. Delete the tag: `git push origin --delete v1.0.0` and `git tag -d v1.0.0`.
+  5. Tag the current head of `main` as `v1.0.0` and push only that tag.
+
+  Don't use "Re-run": it uses `0e7abd2`'s workflow file. The new run gets a higher run number, which becomes the versionCode.
+- **Final file scope (read-only `git status`, 2026-12-25 IST):** 3 files modified (`.github/workflows/release.yml`, `docs/RELEASING.md`, `CHANGELOG.md`); nothing staged. No Git operations were run.
+
 ### T9.2-F1 — Fix the release workflow's `BUILD_TOOLS_DIR` failure
+
+- **Commit and merge (verified with read-only Git commands during T9.2-F2):** commit `566fe51` (`fix(ci): export BUILD_TOOLS_DIR within the APK build step`, parent `304d6f4`; 3 files changed, 88 insertions, 4 deletions), pull request #20, merge commit `0e7abd2` on `main`. The merge's parents are `304d6f4` and `566fe51`, and its tree is identical to `566fe51`'s (`a8e9b86`). The `v1.0.0` retry from this fix became Release #2 and failed at certificate verification (see T9.2-F2).
 
 - **Status:** Implemented and verified by the scratch regression tests and workflow checks below. **Not yet run on GitHub Actions.** T9.2's acceptance remains **pending**.
   - **Pending, by the owner:** review; the Git commit, push, pull request and merge; then the `v1.0.0` retry (below) and Android testing.
