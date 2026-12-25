@@ -177,6 +177,7 @@ It checks this before creating the draft and again just before publishing.
 | "A draft release exists" | A previous run stopped after creating its draft. Check it on the Releases page, delete the draft (keep the tag), then re-run or tag again. |
 | A secret "is not set" / "ANDROID_SIGNING_CERT_SHA256 is missing" | Check the `release` environment's secrets and variable names (one-time setup, step 5). |
 | "not signed with the expected certificate" | The keystore secret and the fingerprint variable don't belong together. Check both against your backup (step 3). Never change the key of a published app. |
+| "Expected one signing certificate, found 2" / "Unrecognised apksigner certificate line" | The APK carries more than one certificate (for example a key-rotation lineage) or a certificate label the workflow doesn't recognise. Signing-key rotation is deliberately not supported (see [If the key is lost or leaked](#if-the-key-is-lost-or-leaked)): sign with the one permanent key only. If a new build-tools release changed apksigner's output format, fix the workflow's pattern in a pull request; never loosen the check to accept unknown lines. |
 | "Unexpected permissions" | A dependency added a permission. The log shows its origin. Decide whether it's needed (with a code review) before releasing. |
 | Gradle, SDK, NDK or JDK errors | Open the failed step's log. The workflow installs the NDK and build-tools that React Native declares, and uses Temurin JDK 17. Fix the cause in a pull request, then release a new tag. |
 | Publishing fails with 404 or 403 when creating or publishing the release | The tagged commit's `.github/workflows/` files differ from `main` (see [Releasing a version](#releasing-a-version)). If no release was published, delete the draft if one exists, delete the tag, and tag the current head of `main` again. |
@@ -200,6 +201,7 @@ It checks this before creating the draft and again just before publishing.
   - Remove the secrets from GitHub and stop releasing until you decide what to do.
   - Android's signing-key rotation (APK Signature Scheme v3) needs the *old* key and only helps devices that install the rotated update. It does not undo a leak and doesn't guarantee recovery.
 - **In both cases:** keep regular encrypted Tracker backups. They are the only way to move data into a new installation.
+- **Key rotation is deliberately unsupported by the release workflow.** It accepts only an APK whose every signature scheme carries the same single certificate, matching `ANDROID_SIGNING_CERT_SHA256`. A rotated APK (two certificates) fails the release. Supporting rotation would need its own reviewed change to the workflow and this guide.
 
 ## Moving data from Expo Go to the installed app
 

@@ -328,9 +328,24 @@ jobs:
           grep -qx 'Verifies' "$RUNNER_TEMP/apksigner.txt" || fail 'apksigner did not report "Verifies".'
           grep -qE '^Verified using v(2|3) scheme \(APK Signature Scheme v(2|3)\): true$' "$RUNNER_TEMP/apksigner.txt" || fail 'No v2 or v3 signature.'
           grep -qx 'Number of signers: 1' "$RUNNER_TEMP/apksigner.txt" || fail 'Expected exactly one signer.'
-          mapfile -t digests < <(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: \([0-9a-f]\{64\}\)$/\1/p' "$RUNNER_TEMP/apksigner.txt" | sort -u)
-          [ "${#digests[@]}" -eq 1 ] || fail "Expected one signing certificate, found ${#digests[@]}."
-          [ "${digests[0]}" = "$expected" ] || fail 'The APK is not signed with the expected certificate (ANDROID_SIGNING_CERT_SHA256).'
+          # Public diagnostics only: scheme results, signer count and certificate digests.
+          grep -E '^(Verifies|Verified using |Number of signers: )|certificate SHA-256 digest: ' "$RUNNER_TEMP/apksigner.txt" || true
+          # Every certificate digest line must parse; build-tools 37 prints
+          # "V3.0 Signer: certificate SHA-256 digest: <hex>" (older releases
+          # "Signer #1 certificate SHA-256 digest: <hex>"). Any other label
+          # (a second signer, source stamp, hybrid scheme) fails the release.
+          cert_line='^(V[0-9]+(\.[0-9]+)? Signer:|Signer #1)( \(minSdkVersion=[0-9]+, maxSdkVersion=[0-9]+\))? certificate SHA-256 digest: ([0-9a-f]{64})$'
+          mapfile -t cert_lines < <(grep -F 'certificate SHA-256 digest:' "$RUNNER_TEMP/apksigner.txt" || true)
+          [ "${#cert_lines[@]}" -ge 1 ] || fail 'apksigner printed no certificate SHA-256 digest.'
+          digests=()
+          for line in "${cert_lines[@]}"; do
+            [[ "$line" =~ $cert_line ]] || fail "Unrecognised apksigner certificate line: $line"
+            digests+=("${BASH_REMATCH[4]}")
+          done
+          mapfile -t unique < <(printf '%s\n' "${digests[@]}" | sort -u)
+          # One certificate for every scheme: key rotation (a second certificate) is not supported.
+          [ "${#unique[@]}" -eq 1 ] || fail "Expected one signing certificate, found ${#unique[@]}: ${unique[*]}"
+          [ "${unique[0]}" = "$expected" ] || fail "The APK is not signed with the expected certificate: apksigner reports ${unique[0]}, ANDROID_SIGNING_CERT_SHA256 is $expected."
 
           # Alignment, including 16 KB pages for uncompressed native libraries.
           "$BUILD_TOOLS_DIR/zipalign" -c -P 16 -v 4 "$apk" > "$RUNNER_TEMP/zipalign.txt" || fail 'zipalign check failed.'
